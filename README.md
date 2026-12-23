@@ -1,2 +1,89 @@
+[README.md](https://github.com/user-attachments/files/36782787/README.md)
 # BMR
 A multi purpose macro for the newly released rendition of Block Mayhem on Roblox!
+<p align="center">
+  <img src="bmr_icon.png" width="128" alt="BMR logo">
+</p>
+
+<h1 align="center">BMR</h1>
+
+<p align="center">
+  A farming macro for the Roblox game <b>Block Mayhem</b>, with Discord alerts.
+</p>
+
+<p align="center">
+  <a href="../../releases/latest"><b>Download the latest version</b></a>
+</p>
+
+---
+
+## What it does
+
+- **Collects blocks** on repeat, at a speed you choose.
+- **Discord alerts** for biome changes, rare blocks and rare crates, sent to your own webhook. You pick which ones ping you.
+- **Crate shop trips** at every restock (XX:X0). It walks to the shop, checks all six crates, buys the types you picked with gems and claims your workers.
+- **Rejoins** your server if Roblox closes or disconnects.
+- **Clips rare finds** with Medal or OBS and puts the video in the Discord message.
+- **Stats** for runtime, cycles, rare blocks, crates bought and biomes found.
+
+You can switch collecting, crate trips and rejoining on or off separately.
+
+## What you need
+
+- Windows
+- [AutoHotkey **v1.1**](https://www.autohotkey.com/) (not v2, BMR won't run on it)
+- Roblox in fullscreen, with Windows display scaling at 100%
+- A 2560 x 1440 or 1920 x 1080 screen. You can enter another size under **Setup**.
+- Optional: Medal or OBS, for clips
+
+## Install
+
+1. Install AutoHotkey v1.1.
+2. Download `BMR.zip` from the [latest release](../../releases/latest). Don't use the green **Code** button: that copy doesn't include `ffmpeg.exe`, which clips need.
+3. Unzip the whole folder. Don't run BMR from inside the zip.
+4. Double-click `BMR.ahk`.
+
+## First setup
+
+1. **Setup:** choose your screen size and press **Apply**.
+2. **Webhook:** paste your Discord webhook and press **Send test message**.
+3. **Webhook:** fill in your Roblox display name, so BMR knows which finds are yours.
+4. **Alerts:** choose which biomes ping you.
+5. **Crates:** pick the crates to buy, if you want it to buy any.
+6. **Rejoin:** paste your server link, if you want it to rejoin.
+7. **Clips:** choose Medal or OBS and follow the steps shown there.
+
+Your own private server works best.
+
+## Keys
+
+| Key | What it does |
+| --- | --- |
+| F1 | Start |
+| F2 | Pause |
+| F3 | Stop |
+| F4 | Start the rare block replay test |
+
+## Something not working?
+
+The **Tests** tab can check screen reading, crate detection and the walk to the shop. Reports are saved next to `BMR.ahk`.
+
+When you ask for help, send the report from the test that failed.
+
+> **Never share `BMR.ini`.** It holds your Discord webhook and server link.
+
+## Updating
+
+Stop and close BMR, then unzip the new version over your old folder and replace the files. Your settings are kept in `BMR.ini`.
+
+## Good to know
+
+- Macros can be against a game's rules. Use BMR at your own risk.
+- BMR is a fan project. It isn't made or endorsed by Roblox or the creators of Block Mayhem.
+
+## Credits
+
+- **Melon**: owner
+- **Comedic Chicken**: contributor
+- **Claude**: AI assistant
+- Clips use [FFmpeg](https://ffmpeg.org) (GPL v3), from the [gyan.dev builds](https://www.gyan.dev/ffmpeg/builds/)
