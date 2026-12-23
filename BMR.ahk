@@ -1,0 +1,6963 @@
+#NoEnv
+#SingleInstance Force
+SendMode Event
+SetKeyDelay, 30, 30
+CoordMode, Mouse, Screen
+CoordMode, Pixel, Screen
+
+; close any other copy of BMR (or the old BlockHem) that is still running (for example one started from another folder),
+; so two copies never answer the same hotkeys or send the same webhook message twice
+CloseOtherCopies()
+
+; BMR  -  Version 2.0.0
+
+; ------------------------------ NOTES ------------------------------
+; Built for Windows Scaling 100% and Roblox Fullscreen (screen detection supports 1920x1080 and 2560x1440)
+; Must have auto run enabled
+; Keep these next to this script:
+;   bmr_icon.png   - icon shown on the Discord embeds
+;   ui\            - pictures for this window
+;   hud\           - bottom-right icons (biomes, weather, day/night, luck) and digit shapes
+; Biome banners are read as text (OCR), so they work at any screen size
+; Rare blocks, luck and the clock are read with the built-in Windows 10/11 text recognition (OCR)
+; Settings and stats are saved to BMR.ini in the same folder
+; Make you are solo in a Private Server, players can body block
+; Owner: Melon (Discord: melonking665)
+; Contributor: Comedic Chicken
+; Notify if any bugs or problems occur
+; The window is drawn with HTML/CSS inside an embedded browser control (AutoHotkey v1.1)
+
+; ------------------------------ KEYBINDS ------------------------------
+; F1 = start
+; F2 = pause / resume
+; F3 = stop
+
+; ------------------------------ GLOBALS ------------------------------
+global iniFile := A_ScriptDir "\BMR.ini"
+if (!FileExist(iniFile) && FileExist(A_ScriptDir "\BlockHem.ini"))   ; renamed from BlockHem: keep the old settings and stats
+    FileCopy, %A_ScriptDir%\BlockHem.ini, %iniFile%
+global IconFile := A_ScriptDir "\bmr_icon.png"
+global BiomeIconDir := A_ScriptDir "\biome_icons"   ; big picture for biome messages (<biome>.png)
+; Screen size (Setup tab). R scales every position from 2560x1440 to the chosen size.
+global ScreenMode := "auto"
+global ScreenLabel := ""
+global CustomW := 0
+global CustomH := 0
+global R := 1.0
+global HudInfo := ""             ; what the last look at the bottom-right icons saw (for the test report)
+global Held := {}               ; keys the macro is holding down right now
+global CamTurn := 355           ; right-drag pixels for the 180 degree camera turn (depends on Roblox camera sensitivity)
+global PlaySpeed := 1          ; how fast the click pattern is played (1 = as recorded)
+global CamTilt := 250           ; right-drag pixels to tilt the camera down (Roblox stops at about 80 degrees)
+global PatternFile := A_ScriptDir "\ClickPattern.rec"   ; TinyTask recording that is played while collecting
+global CollectMin := 5          ; minutes to collect before resetting and walking back (0 = until the biome changes)
+global PendingStart := ""       ; a biome-start message waiting for the bottom-right icons to come back
+global LastHud := ""            ; last time weather / time of day were read successfully
+global RareTestEnd := 0
+global RareTestSent := ""
+global RareTestPend := ""
+global RareTestImgs := 0
+global RareQueue := []           ; rare finds waiting 8 seconds before they are sent (see QueueRareReport)
+global LastLuck := ""
+global DetectMin := 0            ; Detect Minimum: rare finds more common than 1/DetectMin are not sent
+global RarePend := ""            ; a rare find still waiting for its [1/xxx] to be readable
+global PlayerName := ""         ; your Roblox display name (rare block detection)
+global scanSafe := false        ; true while the macro is standing still (light screen reading allowed)
+global scanIdle := false        ; true only while the macro is just waiting (heavy full-screen search allowed)
+global ocrBusy := false
+global ocrSince := 0             ; when the current screen read started
+global OcrFile := ""             ; the last picture that was read
+global OcrFails := 0             ; failed reads in a row
+global OcrReads := 0             ; good reads since the last hourly log line
+global ScanErrors := 0
+global CycleStart := 0           ; when this cycle's camera reset began
+global ShowCap := 0              ; Setup tab: show this window in screenshots while nothing is being read
+global NavGK := ""               ; remembered patch of ground (see NavGroundKey)
+global NavBusy := false          ; the walk to the crate shop is being tested
+global TestBusy := false         ; a one-off screen test is running
+global FailsafeMin := 11         ; minutes without a reset before one is forced
+global CrateTestEnd := 0
+global CrateTestSent := ""
+global CrateTestImgs := 0
+global LastRareKey := ""
+global LastRareTick := 0
+global StopReason := ""
+global running := false
+global paused := false
+global stopRequested := false
+global restartReq := false      ; set when a biome changes: the cycle restarts
+global restartAt := 0           ; tick count when the restarted cycle may begin
+global state := "Stopped"
+global cycles := 0
+global runMs := 0
+global lastTick := A_TickCount
+global saveTick := 0
+global SessionStart := 0
+global SessionBiomes := 0
+global hMain, wb, doc, wnd, pIPAO, pTA
+global WIN_W := 880
+global WinH := 572
+global FxLevel := 1   ; 2 = Max, 1 = Balanced, 0 = Low
+
+; misc toggles (all off by default)
+global Opt := {}
+global MasterOf := {}
+global AllToggleKeys := []
+global PingList := [["ping_rareblock", "Notify when a rare block spawns"]
+    , ["ping_biome", "Notify when a biome spawns"]
+    , ["ping_crateshop", "Notify when crate shop resets"]
+    , ["ping_rarecrate", "Notify when a rare crate spawns"]]
+global MsgList := [["msg_cycle", "Message when a cycle is running"]
+    , ["msg_biome", "Message when a biome spawns"]
+    , ["msg_rareblock", "Message when a rare block spawns"]]
+
+; webhook
+global WebhookUrl := ""
+global MentionId := ""
+global MentionType := "User"
+global HookQ := []
+global HookReq := ""
+global HookCur := ""
+global HookStart := 0
+global LastCrateSlot := ""
+
+; lifetime stats
+global lifeRuntimeMs := 0
+global lifeCycles := 0
+global lifeCrates := 0
+global lifeRares := 0
+global lifeBought := 0          ; crates bought in the crate shop
+
+; crate shop (Crates tab)
+global ShopAuto := 0            ; buy crates automatically
+global ShopMsg := 1             ; Discord message for every claimed worker
+global ShopBuy := {}            ; crate types to buy
+global WorkerPing := {}         ; worker rarities that ping
+global ShopNextAt := 0          ; next trip (UTC seconds)
+global ShopTries := 0
+global ShopNow := false         ; on a shop trip right now
+
+; rejoining (Rejoin tab)
+global RejoinOn := 1
+global RejoinPing := 0
+global RejoinLink := ""
+global Rejoining := false
+global LostWhy := ""
+
+; what BMR does while running (Home tab)
+global CollectOn := 1           ; collect blocks; 0 = only watch, also in the background
+global StayOn := 1              ; only watching: a tiny input every 15 minutes, so Roblox does not disconnect
+global Collecting := false      ; a collecting cycle is under way
+global BackDC := 0, BackT := 0, BackState := "", BackForce := false
+
+; clips of rare finds (Clips tab)
+global ClipApp := "off"         ; off / medal / obs
+global ClipKeys := {}           ; hotkey per app
+global ClipDirs := {}           ; clips folder per app ("" = found by itself)
+global ClipJobs := []           ; clips being made
+global ClipWait := []           ; rare find messages waiting for their clip
+global Biome := {}
+global BiomeKeys := ["arctic", "overworld", "void", "hell", "heaven", "glitch", "golden"]
+global BName := {arctic: "Arctic", overworld: "Overworld", void: "Void", hell: "Hell", heaven: "Heaven", glitch: "Glitch", golden: "Golden"}
+; embed colours: Overworld green, Arctic light blue, Hell orange, Void purple, Heaven white, Golden gold, Glitch cyan
+global BColor := {arctic: 8246268, overworld: 2278750, void: 9133302, hell: 16348950, heaven: 16711422, glitch: 65535, golden: 16766720}
+global BEmoji := {arctic: "\u2744\ufe0f", overworld: "\ud83c\udf33", void: "\ud83d\udd2e", hell: "\ud83d\udd25", heaven: "\u2601\ufe0f", glitch: "\ud83d\udc7e", golden: "\ud83d\udc51"}
+global BiomePing := {}          ; which biomes ping you (Alerts tab)
+
+; biome detection
+global CurBiome := ""
+global CurBiomeStart := 0
+global CurBiomeSent := false
+global BX := -1
+global BY := -1
+global BIdx := 0
+global BPend := ""              ; a first sighting waiting to be confirmed on the next scan
+
+LoadSettings()
+LoadShop()
+LoadRejoin()
+LoadClips()
+LoadWatch()
+IniRead, FxLevel, %iniFile%, UI, fxlevel, 1
+FxLevel := (FxLevel = 0 || FxLevel = 2) ? FxLevel + 0 : 1
+IniRead, ShowCap, %iniFile%, UI, show_capture, 0
+ShowCap := (ShowCap = 1) ? 1 : 0
+IniRead, CollectMin, %iniFile%, Macro, collect_min, 5
+CollectMin := (CollectMin >= 0 && CollectMin <= 600) ? CollectMin + 0 : 5
+IniRead, PlayerName, %iniFile%, Player, name, %A_Space%
+PlayerName := Trim(PlayerName)
+IniRead, CamTurn, %iniFile%, Macro, cam_turn, 355
+CamTurn := RegExMatch(CamTurn, "^-?\d+$") ? CamTurn + 0 : 355
+IniRead, PlaySpeed, %iniFile%, Macro, speed, 1
+PlaySpeed := CleanSpeed(PlaySpeed)
+IniRead, CamTilt, %iniFile%, Macro, cam_tilt, 250
+CamTilt := RegExMatch(CamTilt, "^-?\d+$") ? CamTilt + 0 : 250
+if (CamTurn = 500 && CamTilt = 340)                 ; the old defaults: use the new ones
+    CamTurn := 355, CamTilt := 250
+IniRead, DetectMin, %iniFile%, Player, detect_min, 0
+DetectMin := RegExMatch(DetectMin, "^\d+$") ? DetectMin + 0 : 0
+IniRead, ScreenMode, %iniFile%, Screen, mode, auto
+IniRead, CustomW, %iniFile%, Screen, w, 0
+IniRead, CustomH, %iniFile%, Screen, h, 0
+CustomW += 0, CustomH += 0
+ApplyScreen()
+for _, k in BiomeKeys {
+    IniRead, v, %iniFile%, BiomePing, %k%, 1
+    BiomePing[k] := (v = 0) ? 0 : 1
+}
+
+; ------------------------------ UI ------------------------------
+; make the embedded browser use the modern (IE11) engine for this AutoHotkey exe
+if (A_IsCompiled)
+    exeName := A_ScriptName
+else
+    SplitPath, A_AhkPath, exeName
+RegWrite, REG_DWORD, HKCU\Software\Microsoft\Internet Explorer\Main\FeatureControl\FEATURE_BROWSER_EMULATION, %exeName%, 11001
+; let it draw with the graphics card instead of the CPU (much smoother)
+RegWrite, REG_DWORD, HKCU\Software\Microsoft\Internet Explorer\Main\FeatureControl\FEATURE_GPU_RENDERING, %exeName%, 1
+
+if (FileExist(A_ScriptDir "\ui\bmr.ico"))
+    Menu, Tray, Icon, %A_ScriptDir%\ui\bmr.ico
+Gui, +AlwaysOnTop -Caption +0x20000 +HwndhMain
+Gui, Color, 0A0C1C
+Gui, Margin, 0, 0
+Gui, Add, ActiveX, x0 y0 w%WIN_W% h%WinH% vwb, Shell.Explorer
+wb.Silent := true
+wb.Navigate("about:blank")
+startT := A_TickCount
+while (wb.ReadyState < 4 && A_TickCount - startT < 5000)
+    Sleep, 20
+doc := wb.Document
+doc.open()
+doc.write(BuildHtml())
+doc.close()
+startT := A_TickCount
+while (doc.readyState != "complete" && A_TickCount - startT < 5000)
+    Sleep, 20
+wnd := doc.parentWindow
+wnd.ahk := new JSBridge
+
+; let Ctrl+V, Backspace, Delete, arrows etc. work inside the text boxes
+pIPAO := ComObjQuery(wb, "{00000117-0000-0000-C000-000000000046}")
+pTA := NumGet(NumGet(pIPAO + 0) + 5 * A_PtrSize)
+OnMessage(0x100, "OnBrowserKey")
+OnMessage(0x101, "OnBrowserKey")
+
+try {
+    wnd.boot(BuildState())   ; fills everything in
+    LoadArt()
+} catch e {
+    MsgBox, 16, BMR, The window failed to load.`nPlease send a screenshot of this to melonking665 on Discord
+}
+
+Gui, Show, Hide w%WIN_W% h%WinH%, BMR
+ShapeWindow()
+Gui, Show, w%WIN_W% h%WinH%, BMR
+; the macro's screen reading looks "through" this window (Windows 10 2004+). It also won't
+; show up in screenshots or recordings.
+; The Setup tab switch shows it in screenshots, but never while the screen is being read.
+ApplyCapture()
+SetState("Stopped")
+RefreshButtons()
+OnExit, DoExit
+SetTimer, UpdateClock, 500
+SetTimer, CrateCheck, 1000
+return
+
+; ------------------------------ LABELS ------------------------------
+GuiClose:
+CloseApp:
+    ExitApp
+return
+
+DoExit:
+    SaveStats()
+    ExitApp
+return
+
+PauseLabel:
+    DoTogglePause()
+return
+
+StopLabel:
+    DoStop()
+return
+
+HookPumpLabel:
+    HookPump()
+return
+
+ScreenTestLabel:
+    TestBusy := true
+    ApplyCapture()
+    FileAppend, % A_Now " - screen test started`n", %A_ScriptDir%\BMR.log
+    WinActivate, ahk_exe RobloxPlayerBeta.exe
+    Sleep, 600
+    try testRes := ScreenTest()
+    catch e
+        testRes := "Test failed: " (IsObject(e) ? e.Message " (line " e.Line ")" : e)
+    FileAppend, % A_Now " - screen test: " testRes "`n", %A_ScriptDir%\BMR.log
+    JS("toast", testRes)
+    JS("testDone", testRes)
+    TestBusy := false
+return
+
+TestRareLabel:
+    TestBusy := true
+    ApplyCapture()
+    Sleep, 150
+    lk := BlockLookup("Chromatic Regalia")
+    hudT := ReadHud(true)
+    HookRare(lk.name, lk.rarity, hudT, true, true, hudT.biome)
+    TestBusy := false
+return
+
+; crate shop restocks every 10 minutes on the clock (XX:00, XX:10, XX:20 ...)
+CrateCheck:
+    nowUtc := A_NowUTC
+    if (Mod(SubStr(nowUtc, 11, 2) + 0, 10) = 0 && SubStr(nowUtc, 13, 2) + 0 < 30) {
+        slot := SubStr(nowUtc, 1, 12)
+        if (slot != LastCrateSlot) {
+            LastCrateSlot := slot
+            if (Opt["pings_master"] && Opt["ping_crateshop"])
+                HookCrate()
+        }
+    }
+return
+
+UpdateClock:
+    Critical
+    ApplyCapture()
+    now := A_TickCount
+    if (state = "Running") {
+        d := now - lastTick
+        runMs += d
+        lifeRuntimeMs += d
+        saveTick++
+        if (saveTick >= 20) {
+            saveTick := 0
+            SaveStats()
+        }
+    }
+    lastTick := now
+    JS("setClock", FmtTime(runMs), FmtTime(lifeRuntimeMs))
+    JS("setShopLine", ShopStatus())
+    JS("setWatchLine", WatchStatus())
+return
+
+; ------------------------------ HOTKEYS ------------------------------
+F1::
+    JS("flashKey", 1)
+    SetTimer, StartMacro, -1
+return
+
+F2::
+    JS("flashKey", 2)
+    DoTogglePause()
+return
+
+F3::
+    JS("flashKey", 3)
+    DoStop()
+return
+
+; F4: rare block replay test (60 seconds, works on a video of a rare find)
+F4::
+    StartRareTest()
+return
+
+; reads the rare block line from whatever is on screen for 60 seconds, even when Roblox is not the
+; active window. Everything it reads goes to BMR_raretest.txt; a match sends a TEST rare find.
+StartRareTest() {
+    global RareTestEnd, RareTestSent, RareTestPend, RareTestImgs
+    RareTestEnd := A_TickCount + 60000
+    RareTestSent := ""
+    RareTestPend := ""
+    RareTestImgs := 0
+    Loop, Files, %A_ScriptDir%\debug_rare_*.png
+        FileDelete, %A_LoopFileFullPath%
+    f := A_ScriptDir "\BMR_raretest.txt"
+    if (FileExist(f))
+        FileDelete, %f%
+    FileAppend, % "BMR rare block test  " A_Now "  screen " A_ScreenWidth "x" A_ScreenHeight "`r`n", %f%
+    FileAppend, % GlyphSelfTest() "`r`n", %f%
+    if (!(Opt["pings_master"] && Opt["ping_rareblock"]) && !(Opt["msgs_master"] && Opt["msg_rareblock"]))
+        FileAppend, % "NOTE: both rare block switches are off in the Alerts tab, so this test works but real finds are NOT sent`r`n", %f%
+    JS("toast", "Rare block test running for 60 seconds")
+    SetTimer, RareTestLabel, 250
+}
+
+RareTestLabel:
+    RareTestTick()
+return
+
+RareReportLabel:
+    RareReportTick()
+return
+
+CrateTestLabel:
+    CrateTestTick()
+return
+
+CamTestLabel:
+    if (running || NavBusy)
+        return
+    stopRequested := false, restartReq := false, paused := false
+    MoveOutOfTheWay()
+    WinActivate, ahk_exe RobloxPlayerBeta.exe
+    Sleep, 500
+    try ResetAndAim()
+    ReleaseKeys()
+    JS("toast", "Camera test done")
+return
+
+RareTestTick() {
+    global ClipApp, DetectMin, RareQueue, RareTestEnd, RareTestSent, RareTestPend
+    f := A_ScriptDir "\BMR_raretest.txt"
+    if (A_TickCount > RareTestEnd) {
+        SetTimer, RareTestLabel, Off
+        FileAppend, % "done: " ((RareTestSent != "") ? "matched " RareTestSent : "no rare block for your name was read") "`r`n", %f%
+        JS("toast", (RareTestSent != "") ? "Rare test: detected " RareTestSent : "Rare test: nothing detected (see BMR_raretest.txt)")
+        return
+    }
+    if (RareTestSent != "" && RareQueue.Length() && A_TickCount >= RareQueue[1].due)     ; let the find be sent first
+        return
+    t0 := IsObject(RareTestPend) ? RareTestPend.t : A_TickCount
+    found := RareStep(RareTestPend, f)
+    if (IsObject(found) && RareTestSent = "") {
+        RareTestSent := found.block " (" found.rarity ")"
+        if (BelowDetectMin(found.rarity)) {
+            FileAppend, % "    -> detected " RareTestSent ", but it is below your Detect Minimum (1/" Commas(DetectMin) "), so nothing is sent`r`n", %f%
+            JS("toast", "Rare test: " RareTestSent " - below Detect Minimum, not sent")
+        } else {
+            FileAppend, % "    -> detected " RareTestSent ", test message sent in 8 seconds (after reading weather / time / luck / biome)`r`n", %f%
+            QueueRareReport(found.block, found.rarity, true, true, t0)
+            JS("toast", "Rare test: detected " RareTestSent (ClipApp = "off" ? " - sending in 8 seconds" : " - clip in 5 seconds, then sending"))
+        }
+    }
+}
+
+CloseOtherCopies() {
+    prev := A_DetectHiddenWindows
+    DetectHiddenWindows, On
+    WinGet, ids, List, ahk_class AutoHotkey
+    closed := 0
+    Loop, %ids%
+    {
+        id := ids%A_Index%
+        if (id + 0 = A_ScriptHwnd + 0)
+            continue
+        WinGetTitle, wt, ahk_id %id%
+        if (RegExMatch(wt, "i)\\(BlockHem|BMR)[^\\]*\.(ahk|exe) - AutoHotkey")) {
+            PostMessage, 0x111, 65307, , , ahk_id %id%      ; asks that copy to exit
+            closed++
+        }
+    }
+    DetectHiddenWindows, %prev%
+    if (closed)
+        Sleep, 300                                         ; let it release the hotkeys
+}
+
+DoStop() {
+    global running, stopRequested, paused, NavBusy
+    if (!running && !NavBusy)
+        return
+    stopRequested := true
+    paused := false
+    ReleaseKeys()
+}
+
+; pause is cooperative: the macro waits inside Wait() while paused
+DoTogglePause() {
+    global running, state, paused, lastTick
+    if (!running)
+        return
+    if (paused) {
+        SetState("Running")
+        lastTick := A_TickCount
+        RefreshButtons()
+        HookSession("resume")
+        WinActivate, ahk_exe RobloxPlayerBeta.exe
+        Sleep, 200
+        paused := false
+    } else {
+        paused := true
+        ReleaseKeys()
+        SetState("Paused")
+        RefreshButtons()
+        SaveStats()
+        HookSession("pause")
+    }
+}
+
+; ------------------------------ MAIN LOOP ------------------------------
+StartMacro:
+    if (running || NavBusy)
+        return
+    running := true
+    paused := false
+    ApplyCapture()
+    stopRequested := false
+    restartReq := false
+    restartAt := 0
+    runMs := 0
+    cycles := 0
+    SessionBiomes := 0
+    SessionStart := UnixNow()
+    StopReason := ""
+    lastTick := A_TickCount
+    Collecting := false
+    if (CollectOn)
+        MoveOutOfTheWay()
+    JS("setCycles", 0)
+    SetState("Running")
+    RefreshButtons()
+    HookSession("start")
+    ShopNextAt := ShopNextRestock(), ShopTries := 0      ; the first trip is at the next restock, not at Start
+    DebugLog("crate shop: " ShopStatus())
+    CycleStart := A_TickCount, OcrFails := 0, OcrReads := 0, ScanErrors := 0
+    DebugLog("macro started  (rare block switches: ping " (Opt["pings_master"] && Opt["ping_rareblock"] ? "on" : "off") ", message " (Opt["msgs_master"] && Opt["msg_rareblock"] ? "on" : "off") ", name '" PlayerName "', Detect Minimum " DetectMin ")")
+    DllCall("SetThreadExecutionState", "UInt", 0x80000003)     ; keep the PC and the screen awake while running
+    if (CollectOn)
+        WinActivate, ahk_exe RobloxPlayerBeta.exe
+    else
+        DebugLog("only watching: collecting is off" (ShopAuto ? ", crate shop trips are on" : ", crate shop trips are off"))
+    if (CollectOn && !LoadPattern().Length()) {
+        JS("toast", "ClickPattern.rec is missing or empty - put it next to BMR.ahk", 1)
+        FileAppend, % A_Now " - ClickPattern.rec missing or empty`n", %A_ScriptDir%\BMR.log
+    }
+    Loop
+    {
+        try {
+            ; one cycle: reset, zoom out, turn the camera round and down, then play the click
+            ; pattern until the biome changes or a rare block is found (both throw "restart")
+            scanSafe := true, scanIdle := true
+            if (restartAt > A_TickCount)
+                Wait(restartAt - A_TickCount)   ; biome changed: 5 seconds before starting again
+            waitT := A_TickCount + 15000      ; a rare find message is sent first (it reads the bottom-right icons)
+            while (RareQueue.Length() && A_TickCount < waitT)
+                Wait(250)
+            if (ShopDue()) {                  ; crates to buy: go to the shop first, then start collecting
+                backWin := CollectOn ? 0 : WinExist("A")
+                try ShopTrip()
+                finally
+                    ReturnTo(backWin)         ; only watching: back to the window you were using
+                continue
+            }
+            if (!CollectOn) {
+                WatchLoop()
+                continue
+            }
+            Collecting := true
+            CycleStart := A_TickCount
+            ResetAndAim()
+            if (!LoadPattern().Length()) {
+                Wait(1000)                    ; no pattern: just keep watching the screen
+                continue
+            }
+            Loop
+                PlayPattern()
+        } catch e {
+            ReleaseKeys()
+            Collecting := false
+            if (!IsObject(e) && e = "mode")
+                continue
+            if (!IsObject(e) && e = "restart" && !CollectOn)      ; only watching: nothing to restart
+                continue
+            if (!IsObject(e) && e = "restart") {
+                CycleStart := A_TickCount            ; the failsafe counts from here
+                cycles++
+                lifeCycles++
+                JS("setCycles", cycles)
+                UpdateStatsUI()
+                try SaveStats()
+                continue
+            }
+            if (!IsObject(e) && e = "lost") {        ; Roblox closed or disconnected
+                if (Rejoin())
+                    continue
+                break
+            }
+            if (!IsObject(e) && e = "menu")              ; the reset at the start of the next cycle closes it
+                continue
+            if (!IsObject(e) && e = "shop") {
+                DebugLog("crate shop restocked - leaving collecting to go there")        ; the crate shop restocked: the loop starts with a trip there
+                CycleStart := A_TickCount
+                continue
+            }
+            if (IsObject(e)) {
+                ; one odd error must not end an overnight run: log it and start a new cycle
+                DebugLog("error in a cycle: " e.Message " (line " e.Line ") - starting a new cycle")
+                Sleep, 1000
+                if (!stopRequested)
+                    continue
+                break
+            }
+            if (e != "stopped") {
+                ; an unexpected error: record it instead of stopping silently
+                StopReason := IsObject(e) ? e.Message " (line " e.Line ")" : e
+                FileAppend, % A_Now " - stopped by error: " StopReason "`n", %A_ScriptDir%\BMR.log
+                JS("toast", "Stopped: " StopReason, 1)
+            }
+            break
+        }
+    }
+    ReleaseKeys()
+    scanSafe := false, scanIdle := false
+    Collecting := false
+    running := false
+    paused := false
+    restartReq := false
+    DllCall("SetThreadExecutionState", "UInt", 0x80000000)
+    SetState("Stopped")
+    RefreshButtons()
+    SaveStats()
+    HookSession("stop")
+return
+
+; ------------------------------ SCREEN READING (biomes, HUD, rare blocks) ------------------------------
+; All screen reading happens inside Wait(), and only when there is enough time left before the
+; macro's next key change. That way a check can never make a key stay held too long.
+MaybeScan(left) {
+    global running, paused, PlayerName, PendingStart, LastHud, RarePend, OcrReads, ScanErrors
+    static tHud := 0, tBanner := 0, tRare := 0, tPend := 0, tCrate := 0, tCut := 0, cut := false, tBeat := 0
+    if (!running || paused)
+        return
+    if (!WinActive("ahk_exe RobloxPlayerBeta.exe") && !(Watching() && BackOk()))      ; watching works in the background too
+        return
+    anyHeld := KeysHeld()
+    now := A_TickCount
+    if (now - tBeat >= 3600000) {                ; once an hour: a sign of life in BMR.log
+        if (tBeat)
+            DebugLog("still watching: " OcrReads " screen reads in the last hour, " ScanErrors " errors so far")
+        tBeat := now, OcrReads := 0
+    }
+    if (now - tCut >= 400) {                     ; black bars = a rare block cutscene: read its text more often
+        tCut := now
+        cut := (PlayerName != "") ? CutsceneUp() : false
+    }
+    if (IsObject(PendingStart) && now - tPend >= 1000 && (!anyHeld || left >= 1500)) {
+        tPend := now
+        h := ReadHud(false)
+        if ((h.tod != "Unknown" && h.biome = PendingStart.k) || now - PendingStart.t > 20000) {
+            if (h.tod != "Unknown")
+                LastHud := h
+            else if (IsObject(LastHud))
+                h := LastHud
+            p := PendingStart
+            PendingStart := ""
+            HookBiomeStart(p.k, p.S, p.ping, h)
+        }
+        return
+    }
+    ; each check has its own interval. The one that has waited longest (compared with its interval)
+    ; goes next, so a check can never be crowded out by the others.
+    oHud := (now - tHud) / 1500
+    oBan := (now - tBanner) / 1000
+    oCrate := (now - tCrate) / 1200
+    ; a rare find in progress gets read about 4 times a second until it is complete
+    if (IsObject(RarePend)) {
+        if (now - tRare >= 250 && (!anyHeld || left >= 1500)) {
+            tRare := now
+            RareScan()
+        }
+        return
+    }
+    oRare := (PlayerName != "") ? (now - tRare) / (cut ? 350 : 1500) : 0
+    if (anyHeld) {
+        if (left < 700)
+            oHud := 0
+        if (left < 600)
+            oBan := 0, oCrate := 0
+        if (left < 1500)
+            oRare := 0
+    }
+    pick := "", pickO := 1
+    if (oHud >= pickO)
+        pick := "hud", pickO := oHud
+    if (oBan > pickO || (pick = "" && oBan >= 1))
+        pick := "banner", pickO := oBan
+    if (oCrate > pickO || (pick = "" && oCrate >= 1))
+        pick := "crate", pickO := oCrate
+    if (oRare > pickO || (pick = "" && oRare >= 1))
+        pick := "rare", pickO := oRare
+    if (pick = "hud") {
+        tHud := now
+        HudBiomeCheck()
+    } else if (pick = "banner") {
+        tBanner := now
+        BannerScan()
+    } else if (pick = "crate") {
+        tCrate := now
+        CrateScan()
+    } else if (pick = "rare") {
+        tRare := now
+        RareScan()
+    }
+}
+
+; the big biome banner (e.g. "Overworld") is read as text from the middle of the screen
+BannerScan() {
+    global BPend
+    static names := ["Overworld", "Arctic", "Void", "Hell", "Heaven", "Glitch", "Golden"]
+    t := OcrRegion(A_ScreenWidth * 0.15, A_ScreenHeight * 0.18, A_ScreenWidth * 0.70, A_ScreenHeight * 0.50, 0.3)
+    found := "", sure := false
+    if (t != "") {
+        ; a line that is just the biome name (one misread letter allowed) is the banner itself
+        for _, line in StrSplit(t, "`n") {
+            word := Format("{:U}", RegExReplace(line, "[^A-Za-z]"))
+            if (StrLen(word) < 4 || StrLen(word) > 10)
+                continue
+            for _, n in names {
+                nu := Format("{:U}", n)
+                if (word = nu || (StrLen(nu) >= 5 && Lev(word, nu) <= 1) || (nu = "VOID" && RegExMatch(word, "^V[O0][IL1]D$"))) {
+                    found := Format("{:L}", n), sure := true
+                    break 2
+                }
+            }
+        }
+        if (found = "") {
+            for _, n in names {
+                if (RegExMatch(t, "i)(^|[^A-Za-z])" n "($|[^A-Za-z])")) {
+                    found := Format("{:L}", n)
+                    break
+                }
+            }
+        }
+    }
+    if (found = "") {
+        BPend := ""
+        return
+    }
+    if (sure || BPend = found) {        ; a clean banner line, or seen twice in a row
+        BPend := ""
+        OnBiome(found)
+    } else
+        BPend := found
+}
+
+DetectText() {
+    global ScreenLabel
+    return "Screen " ScreenLabel ". Biomes are read from the big banner text and the bottom-right biome icon."
+}
+
+; The biome icon in the bottom-right row: catches a missed banner, and quietly learns the starting
+; biome without counting it. A new biome must be seen twice in a row.
+HudBiomeCheck() {
+    global CurBiome, CurBiomeStart, BName, LastHud
+    static cand := ""
+    s := HudScan()
+    if (s.ok && s.tod != "")                     ; remembered for messages sent while the row is hidden
+        LastHud := {weather: (s.weather = "rainy") ? "Rainy" : ((s.weather = "foggy") ? "Foggy" : "Clear"), tod: (s.tod = "day") ? "Day" : "Night", clock: "", luck: "", biome: s.biome}
+    found := s.biome
+    if (found = "" || found = CurBiome) {
+        cand := ""
+        return
+    }
+    if (cand != found) {
+        cand := found
+        return
+    }
+    cand := ""
+    if (CurBiome = "") {                         ; starting biome: just note it
+        CurBiome := found
+        CurBiomeStart := UnixNow()
+        JS("setBiome", found, BName[found], CurBiomeStart)
+    } else {
+        DebugLog("biome change to " BName[found] " noticed from the bottom-right icon")
+        OnBiome(found)
+    }
+}
+
+OnBiome(k) {
+    global CurBiome, CurBiomeStart, CurBiomeSent, Biome, SessionBiomes, Opt, BiomePing, BName, restartReq, restartAt, PendingStart, LastHud
+    if (k = CurBiome)
+        return
+    now := UnixNow()
+    ; restart the cycle 5 seconds from now (set first, so nothing below can prevent it)
+    restartAt := A_TickCount + 5000
+    restartReq := true
+    ; the banner hides the bottom-right icons, so the end message uses the last good reading
+    hud := ReadHud(false)
+    if (hud.biome != k)                  ; the row still shows the old biome (or nothing): read it again later
+        hud := {weather: "Unknown", tod: "Unknown", clock: "", luck: "", biome: ""}
+    if (IsObject(PendingStart))          ; an earlier start message never got its reading: send it first
+        HookBiomeStart(PendingStart.k, PendingStart.S, PendingStart.ping, IsObject(LastHud) ? LastHud : hud)
+    PendingStart := ""
+    if (CurBiome != "" && CurBiomeSent)
+        HookBiomeEnd(CurBiome, CurBiomeStart, now, IsObject(LastHud) ? LastHud : hud)
+    CurBiome := k
+    CurBiomeStart := now
+    Biome[k] := Biome[k] + 1
+    SessionBiomes++
+    try SaveStats()
+    UpdateStatsUI()
+    JS("setBiome", k, BName[k], now)
+    wantMsg := Opt["msgs_master"] && Opt["msg_biome"]
+    wantPing := Opt["pings_master"] && Opt["ping_biome"] && BiomePing[k]
+    CurBiomeSent := (wantMsg || wantPing) ? true : false
+    if (CurBiomeSent) {
+        if (hud.tod != "Unknown")
+            HookBiomeStart(k, now, wantPing, hud)
+        else                              ; sent as soon as the icons are visible again (max 20 s)
+            PendingStart := {k: k, S: now, ping: wantPing, t: A_TickCount}
+    }
+}
+
+; ------------------------------ DISCORD WEBHOOK ------------------------------
+; Messages are queued and sent in the background, so the macro never waits on Discord.
+HookValid() {
+    global WebhookUrl
+    return RegExMatch(Trim(WebhookUrl), "i)^https://(canary\.|ptb\.)?discord(app)?\.com/api/webhooks/")
+}
+
+QueueHook(json, label, isTest := false, img := "", v2 := false, alts := "") {
+    global HookQ
+    if (!HookValid()) {
+        if (isTest)
+            JS("testResult", 0, "no valid webhook URL")
+        return
+    }
+    HookQ.Push({json: json, label: label, test: isTest, tries: 0, notBefore: 0, img: img, v2: v2, alts: alts})
+    SetTimer, HookPumpLabel, 100
+}
+
+HookPump() {
+    global HookQ, HookReq, HookCur, HookStart, WebhookUrl
+    if (IsObject(HookReq)) {
+        done := 0
+        err := ""
+        try done := HookReq.WaitForResponse(0)
+        catch
+            err := "no connection"
+        if (err = "" && !done) {
+            if (A_TickCount - HookStart < (InStr(HookCur.img, ".mp4") ? 240000 : 20000))      ; a video takes longer
+                return
+            err := "timed out"
+        }
+        job := HookCur
+        req := HookReq
+        HookReq := ""
+        HookCur := ""
+        if (err = "") {
+            st := 0
+            try st := req.Status
+            if (st >= 200 && st < 300) {
+                HookDone(job, 1, "")
+                return
+            }
+            err := "HTTP " st
+            if (st = 429) {          ; rate limited: wait as long as Discord asks
+                ra := 0
+                try ra := req.GetResponseHeader("Retry-After") + 0
+                job.notBefore := A_TickCount + ((ra > 0 && ra < 60) ? Round(ra * 1000) + 200 : 2000)
+                HookQ.InsertAt(1, job)
+                return
+            }
+            if (st >= 400 && st < 500 && IsObject(job.alts) && job.alts.Length()) {      ; refused: the next simpler version
+                info := ""
+                try info := SubStr(req.ResponseText, 1, 300)
+                DebugLog("Discord refused the message with the clip (" err "): " info)
+                alt := job.alts.RemoveAt(1), job.json := alt.json, job.img := alt.img, job.v2 := false, job.notBefore := A_TickCount + 500
+                HookQ.InsertAt(1, job)
+                return
+            }
+            if (st >= 400 && st < 500) {  ; bad URL / deleted webhook: retrying won't help
+                HookDone(job, 0, err)
+                return
+            }
+        }
+        HookRetry(job, err)
+        return
+    }
+    if (HookQ.Length() = 0) {
+        SetTimer, HookPumpLabel, Off
+        return
+    }
+    job := HookQ[1]
+    if (A_TickCount < job.notBefore)
+        return
+    HookQ.RemoveAt(1)
+    if (!HookValid()) {
+        HookDone(job, 0, "no valid webhook URL")
+        return
+    }
+    try {
+        req := ComObjCreate("WinHttp.WinHttpRequest.5.1")
+        try req.Option(9) := 0x2800      ; TLS 1.2 + 1.3
+        catch
+            try req.Option(9) := 0x800   ; TLS 1.2 (older Windows)
+        big := InStr(job.img, ".mp4") ? 120000 : 15000
+        req.SetTimeouts(5000, 5000, big, big)
+        hookU := Trim(WebhookUrl)
+        if (job.v2)                      ; message layout with the video inside the box
+            hookU .= (InStr(hookU, "?") ? "&" : "?") "with_components=true"
+        req.Open("POST", hookU, true)
+        body := MakeBody(job.json, ctype, job.img)
+        req.SetRequestHeader("Content-Type", ctype)
+        req.SetRequestHeader("User-Agent", "BMR/2.0 (AutoHotkey)")
+        req.Send(body)
+        HookReq := req
+        HookCur := job
+        HookStart := A_TickCount
+    } catch {
+        HookRetry(job, "no connection")
+    }
+}
+
+HookRetry(job, err) {
+    global HookQ
+    job.tries++
+    if (job.tries < 3) {
+        job.notBefore := A_TickCount + 1500
+        HookQ.InsertAt(1, job)
+    } else
+        HookDone(job, 0, err)
+}
+
+HookDone(job, ok, info) {
+    JS("hookStatus", job.label, ok, info)
+    if (job.test)
+        JS("testResult", ok, info)
+}
+
+; multipart/form-data body: the JSON payload, bmr_icon.png (attachment://bmr.png)
+; and, for biome messages, the biome picture (attachment://biome.png)
+MakeBody(json, ByRef ctype, img := "") {
+    static png, pngLen := -1
+    global IconFile
+    if (pngLen = -1) {
+        pngLen := 0
+        if (FileExist(IconFile)) {
+            FileGetSize, sz, %IconFile%
+            if (sz > 0 && sz < 8000000) {
+                FileRead, png, *c %IconFile%
+                pngLen := sz
+            }
+        }
+    }
+    imgLen := 0
+    if (img != "" && FileExist(img)) {
+        FileGetSize, isz, %img%
+        if (isz > 0 && isz < 9000000) {
+            FileRead, ipng, *c %img%
+            imgLen := isz
+        }
+    }
+    b := "BMRFormBoundary7Qx2Lm"
+    ctype := "multipart/form-data; boundary=" b
+    p1 := "--" b "`r`nContent-Disposition: form-data; name=""payload_json""`r`nContent-Type: application/json`r`n`r`n" json "`r`n"
+    p2 := pngLen ? "--" b "`r`nContent-Disposition: form-data; name=""files[0]""; filename=""bmr.png""`r`nContent-Type: image/png`r`n`r`n" : ""
+    p3 := pngLen ? "`r`n" : ""
+    p4 := imgLen ? "--" b "`r`nContent-Disposition: form-data; name=""files[" (pngLen ? 1 : 0) "]""; filename=""" (InStr(img, ".mp4") ? "rare.mp4""`r`nContent-Type: video/mp4" : "biome.png""`r`nContent-Type: image/png") "`r`n`r`n" : ""
+    p5 := imgLen ? "`r`n" : ""
+    p6 := "--" b "--`r`n"
+    ; text parts ("s") and the two pictures ("b": address + length), in order
+    segs := [["s", p1], ["s", p2], ["b", &png, pngLen], ["s", p3], ["s", p4], ["b", &ipng, imgLen], ["s", p5], ["s", p6]]
+    total := 0
+    for _, sg in segs {
+        if (sg[1] = "b")
+            total += sg[3]
+        else if (sg[2] != "")
+            total += StrPut(sg[2], "UTF-8") - 1
+    }
+    VarSetCapacity(buf, total + 8, 0)
+    off := 0
+    for _, sg in segs {
+        if (sg[1] = "b") {
+            if (sg[3] > 0) {
+                DllCall("RtlMoveMemory", "Ptr", &buf + off, "Ptr", sg[2], "UPtr", sg[3])
+                off += sg[3]
+            }
+        } else if (sg[2] != "") {
+            StrPut(sg[2], &buf + off, "UTF-8")
+            off += StrPut(sg[2], "UTF-8") - 1
+        }
+    }
+    arr := ComObjArray(0x11, total)
+    pv := NumGet(ComObjValue(arr) + 8 + A_PtrSize, "Ptr")
+    DllCall("RtlMoveMemory", "Ptr", pv, "Ptr", &buf, "UPtr", total)
+    return arr
+}
+
+IconOK() {
+    global IconFile
+    return FileExist(IconFile) ? true : false
+}
+
+; rawName = true when the name already contains \uXXXX emoji escapes
+HookField(name, value, inline := true, rawName := false) {
+    return "{""name"":""" (rawName ? name : JsonEsc(name)) """,""value"":""" JsonEsc(value) """,""inline"":" (inline ? "true" : "false") "}"
+}
+
+; title may contain \uXXXX emoji escapes, so it is not escaped again here
+HookPayload(title, desc, color, fields, mention := "", pingText := "", thumb := true, biomeImg := false, bigImg := false) {
+    icon := IconOK()
+    e := "{""title"":""" title """,""description"":""" JsonEsc(desc) """,""color"":" color
+    if (fields != "")
+        e .= ",""fields"":[" fields "]"
+    e .= ",""author"":{""name"":""BMR""" (icon ? ",""icon_url"":""attachment://bmr.png""" : "") "}"
+    if (biomeImg)                                    ; biome messages: the biome picture in the top-right corner
+        e .= ",""thumbnail"":{""url"":""attachment://biome.png""}"
+    else if (icon && thumb)
+        e .= ",""thumbnail"":{""url"":""attachment://bmr.png""}"
+    if (bigImg)                                      ; a claimed worker: the screenshot, large
+        e .= ",""image"":{""url"":""attachment://biome.png""}"
+    e .= ",""footer"":{""text"":""BMR v2.0 \u2022 by melonking665""" (icon ? ",""icon_url"":""attachment://bmr.png""" : "") "}"
+    e .= ",""timestamp"":""" UtcIso() """}"
+    p := "{""username"":""BMR"""
+    if (mention != "")
+        p .= ",""content"":""" JsonEsc(mention (pingText != "" ? " " pingText : "")) """,""allowed_mentions"":{""parse"":[""users"",""roles""]}"
+    p .= ",""embeds"":[" e "]}"
+    return p
+}
+
+HookSession(kind) {
+    global SessionStart, cycles, SessionBiomes, lifeCycles, runMs, StopReason
+    S := SessionStart
+    now := UnixNow()
+    if (kind = "start") {
+        f := HookField("Started", "<t:" S ":F>") "," HookField("Live since", "<t:" S ":R>") "," HookField("Lifetime cycles", lifeCycles)
+        HookQ_(HookPayload("\u25b6\ufe0f Macro Started", "Your farming session is now live.", 3900150, f), "Macro started")
+    } else if (kind = "stop") {
+        f := HookField("Started", "<t:" S ":F>") "," HookField("Ended", "<t:" now ":F>")
+            . "," HookField("Session length", FmtDur(now - S)) "," HookField("Active time", FmtDur(runMs // 1000))
+            . "," HookField("Cycles", cycles) "," HookField("Biomes found", SessionBiomes)
+        if (StopReason != "")
+            f .= "," HookField("Stopped because", StopReason, false)
+        HookQ_(HookPayload("\u23f9\ufe0f Macro Stopped", "The farming session has ended.", 15680580, f), "Macro stopped")
+    } else if (kind = "pause") {
+        f := HookField("Paused", "<t:" now ":R>") "," HookField("Ran so far", FmtDur(runMs // 1000)) "," HookField("Cycles", cycles)
+        HookQ_(HookPayload("\u23f8\ufe0f Macro Paused", "Press F2 or Resume to continue.", 16096779, f, "", "", false), "Macro paused")
+    } else if (kind = "resume") {
+        f := HookField("Resumed", "<t:" now ":R>") "," HookField("Started", "<t:" S ":R>") "," HookField("Cycles", cycles)
+        HookQ_(HookPayload("\u25b6\ufe0f Macro Resumed", "Back to farming.", 2278750, f, "", "", false), "Macro resumed")
+    }
+}
+
+HookQ_(json, label, img := "") {
+    QueueHook(json, label, false, img)
+}
+
+BiomeImg(k) {
+    global BiomeIconDir
+    f := BiomeIconDir "\" k ".png"
+    return FileExist(f) ? f : ""
+}
+
+HookBiomeStart(k, S, ping, hud) {
+    global BName, BColor, BEmoji
+    n := BName[k]
+    f := HookField("Active for", "<t:" S ":R>")
+        . "," HookField("\u2601\ufe0f Weather", hud.weather, true, true) "," HookField("\ud83d\udd52 Time of day", TodText(hud), true, true)
+    HookQ_(HookPayload(BEmoji[k] " Biome Started: " n, "**" n "** has started!", BColor[k], f, ping ? BuildMention() : "", "", true, BiomeImg(k) != ""), "Biome started: " n, BiomeImg(k))
+}
+
+HookBiomeEnd(k, S, E, hud) {
+    global BName, BEmoji, BColor
+    n := BName[k]
+    f := HookField("Ended", "<t:" E ":R>")
+        . "," HookField("\u2601\ufe0f Weather", hud.weather, true, true) "," HookField("\ud83d\udd52 Time of day", TodText(hud), true, true)
+    HookQ_(HookPayload(BEmoji[k] " Biome Ended: " n, "**" n "** has ended! It lasted " FmtDur(E - S) ".", BColor[k], f, "", "", true, BiomeImg(k) != ""), "Biome ended: " n, BiomeImg(k))
+}
+
+HookCrate() {
+    t := UnixNow()
+    slot := t - Mod(t, 600)
+    f := HookField("Restocked", "<t:" slot ":R>") "," HookField("Next restock", "<t:" (slot + 600) ":R>")
+    HookQ_(HookPayload("\ud83d\udce6 Crate Shop Restocked", "The crate shop just reset with new stock!", 16756768, f, BuildMention(), "Crate shop restocked!"), "Crate shop restocked")
+}
+
+UnixNow() {
+    t := A_NowUTC
+    EnvSub, t, 19700101000000, Seconds
+    return t
+}
+
+UtcIso() {
+    t := A_NowUTC
+    return SubStr(t, 1, 4) "-" SubStr(t, 5, 2) "-" SubStr(t, 7, 2) "T" SubStr(t, 9, 2) ":" SubStr(t, 11, 2) ":" SubStr(t, 13, 2) "Z"
+}
+
+FmtDur(sec) {
+    sec := Floor(sec + 0)
+    if (sec < 0)
+        sec := 0
+    h := sec // 3600, m := Mod(sec // 60, 60), s := Mod(sec, 60)
+    if (h)
+        return h "h " Format("{:02}", m) "m " Format("{:02}", s) "s"
+    if (m)
+        return m "m " Format("{:02}", s) "s"
+    return s "s"
+}
+
+; ------------------------------ BROWSER BRIDGE ------------------------------
+; JavaScript calls ahk.Name(...) -> AutoHotkey function UI_Name(...)
+class JSBridge {
+    __Call(name, params*) {
+        if (fn := Func("UI_" name))
+            return fn.Call(params*)
+    }
+}
+
+UI_Click(what) {
+    if (what = "start")
+        SetTimer, StartMacro, -1
+    else if (what = "pause")
+        SetTimer, PauseLabel, -1
+    else if (what = "stop")
+        SetTimer, StopLabel, -1
+}
+
+; cuts the window into its shape: raised name plate top-left, cut corners (same outline as in BuildHtml)
+ShapeWindow() {
+    global hMain
+    pts := [0,34, 34,0, 317,0, 339,22, 853,22, 880,49, 880,538, 846,572, 25,572, 0,547]
+    n := pts.Length()
+    VarSetCapacity(pt, n * 4, 0)
+    for i, v in pts
+        NumPut(v, pt, (i - 1) * 4, "Int")
+    rgn := DllCall("CreatePolygonRgn", "Ptr", &pt, "Int", n // 2, "Int", 1, "Ptr")
+    DllCall("SetWindowRgn", "Ptr", hMain, "Ptr", rgn, "Int", 1)
+}
+
+; hands the pictures in the ui folder to the window
+LoadArt() {
+    for _, name in ["cube", "vortex", "arctic", "overworld", "void", "hell", "heaven", "glitch", "golden"] {
+        b := FileBase64(A_ScriptDir "\ui\" name ".png")
+        if (b != "")
+            JS("setImg", name, "data:image/png;base64," b)
+    }
+}
+
+FileBase64(file) {
+    if (!FileExist(file))
+        return ""
+    FileGetSize, sz, %file%
+    if (sz < 1 || sz > 4000000)
+        return ""
+    FileRead, bin, *c %file%
+    len := 0
+    DllCall("crypt32\CryptBinaryToStringW", "Ptr", &bin, "UInt", sz, "UInt", 0x40000001, "Ptr", 0, "UInt*", len)
+    VarSetCapacity(out, len * 2 + 2, 0)
+    if (!DllCall("crypt32\CryptBinaryToStringW", "Ptr", &bin, "UInt", sz, "UInt", 0x40000001, "Ptr", &out, "UInt*", len))
+        return ""
+    return StrGet(&out, len, "UTF-16")
+}
+
+; hides this window from screen capture (so the macro reads the game behind it), unless the Setup tab
+; switch is on and nothing is reading the screen right now
+ApplyCapture() {
+    global hMain, ShowCap, running, TestBusy, NavBusy, RareTestEnd, CrateTestEnd, RareQueue
+    static last := -1
+    reading := running || TestBusy || NavBusy || RareTestEnd > A_TickCount || CrateTestEnd > A_TickCount || RareQueue.Length()
+    want := (ShowCap && !reading) ? 0 : 0x11
+    if (want = last)
+        return
+    if (DllCall("SetWindowDisplayAffinity", "Ptr", hMain, "UInt", want))
+        last := want
+}
+
+UI_SetShowCap(on) {
+    global ShowCap, iniFile
+    ShowCap := on ? 1 : 0
+    IniWrite, %ShowCap%, %iniFile%, UI, show_capture
+    ApplyCapture()
+}
+
+UI_Drag() {
+    global hMain
+    DllCall("ReleaseCapture")
+    PostMessage, 0xA1, 2,,, ahk_id %hMain%
+}
+
+UI_Min() {
+    global hMain
+    WinMinimize, ahk_id %hMain%
+}
+
+UI_Close() {
+    SetTimer, CloseApp, -1
+}
+
+UI_SetOpt(key, val) {
+    global Opt, iniFile
+    if (!Opt.HasKey(key))
+        return
+    Opt[key] := val ? 1 : 0
+    v := Opt[key]
+    IniWrite, %v%, %iniFile%, Misc, %key%
+}
+
+UI_SetBPing(key, val) {
+    global BiomePing, iniFile
+    if (!BiomePing.HasKey(key))
+        return
+    BiomePing[key] := val ? 1 : 0
+    v := BiomePing[key]
+    IniWrite, %v%, %iniFile%, BiomePing, %key%
+}
+
+UI_ResetDetect() {
+    global BPend, CurBiome
+    BPend := "", CurBiome := ""
+    JS("setDetect", DetectText())
+}
+
+UI_SetCollect(v) {
+    global CollectMin, iniFile
+    v := Round(v + 0)
+    CollectMin := (v >= 0 && v <= 600) ? v : 5
+    IniWrite, %CollectMin%, %iniFile%, Macro, collect_min
+    return CollectMin
+}
+
+UI_ScreenTest() {
+    SetTimer, ScreenTestLabel, -3000
+}
+
+UI_SetFx(n) {
+    global FxLevel, iniFile
+    FxLevel := (n = 0 || n = 2) ? n + 0 : 1
+    IniWrite, %FxLevel%, %iniFile%, UI, fxlevel
+}
+
+UI_SetHook(url, id) {
+    global WebhookUrl, MentionId, iniFile
+    WebhookUrl := Trim(url)
+    MentionId := RegExReplace(id, "\D")   ; digits only, so pasting <@123> works too
+    IniWrite, %WebhookUrl%, %iniFile%, Webhook, url
+    IniWrite, %MentionId%, %iniFile%, Webhook, mention_id
+}
+
+UI_SetMType(t) {
+    global MentionType, iniFile
+    MentionType := (t = "Role") ? "Role" : "User"
+    IniWrite, %MentionType%, %iniFile%, Webhook, mention_type
+}
+
+; result arrives later through testResult() in the window
+UI_Test() {
+    f := HookField("Status", "Webhook connected") "," HookField("Sent", "<t:" UnixNow() ":R>")
+    m := BuildMention()
+    QueueHook(HookPayload("\ud83e\uddea Test Message", "Your BMR webhook is working!", 5793266, f, m, m != "" ? "Mention test" : ""), "Test message", true)
+}
+
+UI_Open(what) {
+    if (what = "yt")
+        Run, https://www.youtube.com/@ComedicChicken
+}
+
+UI_Copy(text) {
+    if (text = "melonking665")
+        Clipboard := text
+}
+
+; "10,000,000", "10m", "2.5b", "250k" -> 10000000 ... (0 or blank = send every rare find)
+UI_SetDetectMin(v) {
+    global DetectMin, iniFile
+    s := StrReplace(StrReplace(Trim(v), ","), " ")
+    n := 0
+    if (RegExMatch(s, "i)^(\d+(?:\.\d+)?)([KMB]?)$", m))
+        n := Round(m1 * ((m2 = "K" || m2 = "k") ? 1000 : (m2 = "M" || m2 = "m") ? 1000000 : (m2 = "B" || m2 = "b") ? 1000000000 : 1))
+    DetectMin := n
+    IniWrite, %DetectMin%, %iniFile%, Player, detect_min
+    return n ? Commas(n) : ""
+}
+
+; collection speed: 0.1 to 50, "10x" and "1,5" are fine too; anything else = 1
+CleanSpeed(v) {
+    v := RegExReplace(StrReplace(Trim(v), ",", "."), "i)\s*x$")
+    if (!RegExMatch(v, "^(\d+\.?\d*|\.\d+)$") || v + 0 <= 0)
+        return 1
+    return RegExReplace(Format("{:.2f}", Max(0.1, Min(50, v + 0))), "\.?0+$")
+}
+
+UI_SetSpeed(v) {
+    global PlaySpeed, iniFile
+    PlaySpeed := CleanSpeed(v)
+    IniWrite, %PlaySpeed%, %iniFile%, Macro, speed
+    return PlaySpeed
+}
+
+UI_SetCam(turn, tilt) {
+    global CamTurn, CamTilt, iniFile
+    CamTurn := RegExMatch(Trim(turn), "^-?\d+$") ? Trim(turn) + 0 : 355
+    CamTilt := RegExMatch(Trim(tilt), "^-?\d+$") ? Trim(tilt) + 0 : 250
+    IniWrite, %CamTurn%, %iniFile%, Macro, cam_turn
+    IniWrite, %CamTilt%, %iniFile%, Macro, cam_tilt
+}
+
+; "Test camera": reset, zoom out, turn and tilt once (only while the macro is stopped)
+UI_TestCam() {
+    global running
+    if (running)
+        return "Stop the macro first"
+    SetTimer, CamTestLabel, -10
+    return ""
+}
+
+UI_SetPlayer(name) {
+    global PlayerName, iniFile
+    PlayerName := Trim(name)
+    IniWrite, %PlayerName%, %iniFile%, Player, name
+}
+
+UI_RareWatch() {
+    StartRareTest()
+}
+
+UI_CrateWatch() {
+    StartCrateTest()
+}
+
+; sends an example rare crate message (Legendary)
+UI_TestCrate() {
+    HookRareCrate("Legendary", true, true)
+}
+
+; sends an example rare find (reads weather / time / luck if Roblox is on screen)
+UI_TestRare() {
+    SetTimer, TestRareLabel, -10
+}
+
+; call a JavaScript function in the window (silently ignored if it fails)
+JS(fn, a := "", b := "", c := "") {
+    global wnd
+    try wnd[fn](a, b, c)
+}
+
+OnBrowserKey(wParam, lParam, msg, hwnd) {
+    global pIPAO, pTA, doc
+    WinGetClass, cls, ahk_id %hwnd%
+    if (cls != "Internet Explorer_Server")
+        return
+    if (wParam = 0x74)   ; F5 would reload and wipe the window
+        return 0
+    VarSetCapacity(kMsg, 48, 0)
+    NumPut(A_GuiY, NumPut(A_GuiX, NumPut(A_EventInfo, NumPut(lParam, NumPut(wParam, NumPut(msg, NumPut(hwnd, kMsg)))), "UInt"), "Int"), "Int")
+    Loop, 2
+        rc := DllCall(pTA, "Ptr", pIPAO, "Ptr", &kMsg)
+    until (wParam != 9 || doc.activeElement != "")
+    if (rc = 0)
+        return 0
+}
+
+BuildState() {
+    global Opt, AllToggleKeys, WebhookUrl, MentionId, MentionType, FxLevel, BiomePing, BiomeKeys, PlayerName, CollectMin, DetectMin, CamTurn, CamTilt, ShowCap, PlaySpeed
+    o := ""
+    for _, k in AllToggleKeys
+        o .= (o = "" ? "" : ",") """" k """:" (Opt[k] ? "true" : "false")
+    bp := ""
+    for _, k in BiomeKeys
+        bp .= (bp = "" ? "" : ",") """" k """:" (BiomePing[k] ? 1 : 0)
+    return "{""opts"":{" o "},""bping"":{" bp "},""url"":""" JsonEsc(WebhookUrl) """,""mid"":""" JsonEsc(RegExReplace(MentionId, "\D")) """,""player"":""" JsonEsc(PlayerName) """,""dmin"":""" (DetectMin ? Commas(DetectMin) : "") """,""speed"":""" PlaySpeed """,""camturn"":" CamTurn ",""camtilt"":" CamTilt ",""mtype"":""" MentionType """,""fx"":" FxLevel ",""showcap"":" ShowCap ",""collect"":" CollectMin ",""screen"":{""mode"":""" ScreenSel() """,""w"":" CustomW ",""h"":" CustomH ",""real"":""" A_ScreenWidth "x" A_ScreenHeight """},""detect"":""" JsonEsc(DetectText()) """,""watch"":" WatchJson() ",""clip"":" ClipJson() ",""rejoin"":" RejoinJson() ",""shop"":" ShopJson() ",""stats"":" StatsJson() "}"
+}
+
+ScreenSel() {
+    global ScreenMode
+    if (ScreenMode = "auto")
+        return (A_ScreenHeight >= 1260) ? "1440" : "1080"
+    return ScreenMode
+}
+
+StatsJson() {
+    global lifeRuntimeMs, lifeCycles, lifeCrates, lifeRares, lifeBought, Biome, BiomeKeys
+    b := ""
+    total := 0
+    for _, k in BiomeKeys {
+        v := Biome[k] + 0
+        total += v
+        b .= (b = "" ? "" : ",") """" k """:" v
+    }
+    return "{""runtime"":""" FmtTime(lifeRuntimeMs) """,""cycles"":" (lifeCycles + 0) ",""crates"":" (lifeCrates + 0) ",""rares"":" (lifeRares + 0) ",""bought"":" (lifeBought + 0) ",""b"":{" b "},""total"":" total "}"
+}
+
+; ------------------------------ UI HELPERS ------------------------------
+SetState(s) {
+    global state
+    state := s
+    JS("setState", s)
+}
+
+RefreshButtons() {
+    global running, paused
+    JS("setButtons", running ? 1 : 0, paused ? 1 : 0)
+}
+
+UpdateStatsUI() {
+    JS("setStats", StatsJson())
+}
+
+BuildMention() {
+    global MentionId, MentionType
+    id := RegExReplace(MentionId, "\D")
+    if (id = "")
+        return ""
+    return (MentionType = "Role") ? "<@&" id ">" : "<@" id ">"
+}
+
+FmtTime(ms) {
+    s := ms // 1000
+    return Format("{:02}:{:02}:{:02}", s // 3600, Mod(s // 60, 60), Mod(s, 60))
+}
+
+; sends keys in one go: no background check can squeeze in between the key presses
+KeySend(keys) {
+    global Held
+    EnsureRoblox()
+    ; never press anything in another window (Roblox closed, or something else in front); letting go is always fine
+    if (!WinActive("ahk_exe RobloxPlayerBeta.exe") && !RegExMatch(keys, "i)^(\{\w+ up\}\s*)+$"))
+        return
+    wasCritical := A_IsCritical
+    Critical, On
+    Send, %keys%
+    if (!wasCritical)
+        Critical, Off
+    pos := 1
+    while (pos := RegExMatch(keys, "i)\{(\w+) (down|up)\}", m, pos)) {
+        if (m2 = "down")
+            Held[m1] := 1
+        else
+            Held.Delete(m1)
+        pos += StrLen(m)
+    }
+}
+
+KeysHeld() {
+    global Held
+    for k in Held
+        return true
+    return false
+}
+
+; picks the template set and scale for the chosen screen size
+ApplyScreen() {
+    global ScreenMode, CustomW, CustomH, R, ScreenLabel
+    mode := ScreenMode
+    if (mode = "custom" && CustomH < 400)
+        mode := "auto"
+    if (mode = "1080")
+        R := 0.75, ScreenLabel := "1920x1080"
+    else if (mode = "1440")
+        R := 1.0, ScreenLabel := "2560x1440"
+    else if (mode = "custom")
+        R := CustomH / 1440, ScreenLabel := CustomW "x" CustomH
+    else
+        R := A_ScreenHeight / 1440, ScreenLabel := A_ScreenWidth "x" A_ScreenHeight
+}
+
+UI_SetScreen(mode, w, h) {
+    global ScreenMode, CustomW, CustomH, iniFile
+    w := Round(w + 0), h := Round(h + 0)
+    if (mode = "custom" && (w < 640 || h < 400 || w > 7680 || h > 4320))
+        return "Enter a width and height like 1600 x 900"
+    ScreenMode := (mode = "1080" || mode = "custom") ? mode : "1440"
+    if (mode = "custom")
+        CustomW := w, CustomH := h
+    IniWrite, %ScreenMode%, %iniFile%, Screen, mode
+    IniWrite, %CustomW%, %iniFile%, Screen, w
+    IniWrite, %CustomH%, %iniFile%, Screen, h
+    ApplyScreen()
+    JS("setDetect", DetectText())
+    return "ok"
+}
+
+; makes sure Roblox has focus, so the macro's keys and clicks can't land in another window
+EnsureRoblox() {
+    if (!WinActive("ahk_exe RobloxPlayerBeta.exe") && WinExist("ahk_exe RobloxPlayerBeta.exe")) {
+        try {
+            WinActivate, ahk_exe RobloxPlayerBeta.exe
+            WinWaitActive, ahk_exe RobloxPlayerBeta.exe,, 1
+        }
+    }
+}
+
+; The macro clicks along the click pattern and turns the camera from the middle of the screen. If this
+; window covers one of those spots it moves to a free corner, or minimises when the screen is too small.
+MoveOutOfTheWay() {
+    global hMain, R
+    WinGet, mm, MinMax, ahk_id %hMain%
+    WinGetPos, gx, gy, gw, gh, ahk_id %hMain%
+    if (gx = "" || mm = -1)
+        return
+    busy := [[A_ScreenWidth // 2 - 20, A_ScreenHeight // 2 - 20, A_ScreenWidth // 2 + 20, A_ScreenHeight // 2 + 20]]
+    x0 := 99999, y0 := 99999, x1 := -99999, y1 := -99999
+    for _, e in LoadPattern() {
+        px := A_ScreenWidth / 2 + (e.x - 1280) * R, py := e.y * R
+        x0 := Min(x0, px), y0 := Min(y0, py), x1 := Max(x1, px), y1 := Max(y1, py)
+    }
+    if (x1 >= x0)
+        busy.Push([x0 - 10, y0 - 10, x1 + 10, y1 + 10])
+    ; the crate shop: its Buy / Claim button and the red X
+    busy.Push([A_ScreenWidth - 660 * R, A_ScreenHeight / 2 + 20 * R, A_ScreenWidth - 130 * R, A_ScreenHeight / 2 + 220 * R])
+    busy.Push([A_ScreenWidth - 160 * R, 60 * R, A_ScreenWidth, 220 * R])
+    for i, s in [[gx, gy], [12, A_ScreenHeight - gh - 12], [A_ScreenWidth - gw - 12, A_ScreenHeight - gh - 12], [12, 12], [A_ScreenWidth - gw - 12, 12]] {
+        free := (i = 1) || (s[1] >= 0 && s[2] >= 0)
+        for _, b in busy
+            if (s[1] < b[3] && s[1] + gw > b[1] && s[2] < b[4] && s[2] + gh > b[2])
+                free := false
+        if (!free)
+            continue
+        if (i > 1) {
+            WinMove, ahk_id %hMain%,, % s[1], % s[2]
+            JS("toast", "Moved BMR so it does not block the clicks")
+        }
+        return
+    }
+    JS("toast", "Minimised BMR: it would block the clicks on this screen")
+    WinMinimize, ahk_id %hMain%
+}
+
+ReleaseKeys() {
+    global Held
+    Held := {}
+    Send, {w up}{a up}{s up}{d up}{Space up}{RButton up}{LButton up}{Left up}{Right up}{Up up}{Down up}
+}
+
+; Sleep that lets Stop end the macro, a biome change restart it, and Pause hold it in place.
+; It also runs the screen checks, but only when they can finish before this wait ends
+; (or when no key is held), so key timings stay exactly as written.
+Wait(ms) {
+    global stopRequested, paused, restartReq, running, CycleStart, FailsafeMin, ScanErrors, ShopNow, Collecting, CollectOn
+    static MenuCheck := 0
+    endT := A_TickCount + ms
+    Loop
+    {
+        LinkCheck()                          ; Roblox closed or disconnected: throws "lost"
+        if (!A_IsCritical) {
+            try MaybeScan(endT - A_TickCount)   ; screen reading can never stop the macro
+            catch e {
+                ScanErrors++
+                if (ScanErrors <= 10 || Mod(ScanErrors, 500) = 0)
+                    DebugLog("screen check error " ScanErrors ": " (IsObject(e) ? e.Message " " e.Extra " (line " e.Line ")" : e))
+            }
+            ; failsafe: no camera reset for 11 minutes means a biome change was missed
+            if (running && !paused && !ShopNow && CycleStart && A_TickCount - CycleStart > FailsafeMin * 60000) {
+                CycleStart := A_TickCount
+                DebugLog("failsafe: " FailsafeMin " minutes without a reset - starting a new cycle")
+                throw "restart"
+            }
+            ; the crate menu open while collecting (it can come back after a biome): close it and start again
+            if (Collecting && !CollectOn)        ; "Collect blocks" was switched off just now
+                throw "mode"
+            if (running && !paused && !ShopNow && !Watching() && !stopRequested && !KeysHeld() && A_TickCount - MenuCheck > 3000) {
+                MenuCheck := A_TickCount
+                if (IsObject(ShopFindX()))
+                    throw "menu"
+            }
+            if (running && !paused && !restartReq && !stopRequested && ShopDue())
+                throw "shop"
+        }
+        if (stopRequested)
+            throw "stopped"
+        if (restartReq && !ShopNow) {        ; during a shop trip the restart waits until the trip is over
+            restartReq := false
+            throw "restart"
+        }
+        if (paused) {
+            ReleaseKeys()
+            left := endT - A_TickCount
+            while (paused && !stopRequested)
+                Sleep, 50
+            endT := A_TickCount + ((left > 0) ? left : 0)
+            continue
+        }
+        left := endT - A_TickCount
+        if (left <= 0)
+            break
+        Sleep, % (left > 50) ? 50 : left
+    }
+    if (stopRequested)
+        throw "stopped"
+    if (restartReq && !ShopNow) {
+        restartReq := false
+        throw "restart"
+    }
+}
+
+; ------------------------------ RARE BLOCKS ------------------------------
+; The game announces "<Block> JUST SPAWNED FOR <Player> [1/xxx]" along the bottom of the screen.
+; That band is read with OCR about every 1.5 seconds, and about 3 times a second while the black bars
+; of the rare block cutscene are on screen (from Wait(), see MaybeScan and CutsceneUp).
+RareScan() {
+    global ocrBusy, PlayerName, LastRareKey, LastRareTick, RarePend
+    if (ocrBusy || PlayerName = "")
+        return
+    t0 := IsObject(RarePend) ? RarePend.t : A_TickCount      ; when the find was first seen (its clip counts from here)
+    found := RareStep(RarePend)
+    if (!IsObject(found))
+        return
+    if (found.block = LastRareKey && A_TickCount - LastRareTick < 30000)
+        return
+    LastRareKey := found.block
+    LastRareTick := A_TickCount
+    OnRare(found.block, found.rarity, t0)
+}
+
+; One read of the rare block line. The text moves and glows, so single reads are not trusted:
+; once anything like "SPAWNED" is seen, the line is read about 4 times a second for up to 5 seconds
+; (pend). The block name and the [1/xxx] are voted on: the rarity is accepted as soon as two reads
+; agree, otherwise the most common reading wins when the 5 seconds are up.
+; Returns {block, rarity} once a find for your name is decided, otherwise "".
+RareStep(ByRef pend, logFile := "") {
+    global PlayerName, RareTestImgs, OcrFile
+    static flip := 0
+    y1 := Round(A_ScreenHeight * 0.74)
+    if (IsObject(pend)) {
+        pend.n++
+        v := Mod(pend.n, 3)
+        sc := (v = 0) ? 0.5 : ((v = 1) ? 1 : 0.75)
+        hc := (v = 2)
+    } else {
+        flip := !flip
+        sc := 0.5, hc := flip
+    }
+    t := FixSpawned(OcrRegion(0, y1, A_ScreenWidth, A_ScreenHeight - y1, sc, hc, wl))
+    seen := (t != "" && InStr(t, "SPAWN"))
+    ok := false, mine := false, complete := false, rarity := "", block := "", who := "", br := "", known := false, exact := false
+    if (logFile != "" && t != "" && (seen || InStr(t, " FOR ") || InStr(t, "JUST")) && RareTestImgs < 12) {
+        RareTestImgs++
+        FileCopy, %OcrFile%, %A_ScriptDir%\debug_rare_%RareTestImgs%.png, 1
+    }
+    if (seen) {
+        if (logFile != "")
+            FileAppend, % A_Hour ":" A_Min ":" A_Sec "  read (" (hc ? "contrast" : "normal") " x" sc "): " RegExReplace(t, "\s+", " ") "`r`n", %logFile%
+        if (ParseRare(t, block, who, rarity, complete)) {
+            ok := true
+            mine := NameMatch(who, PlayerName)
+            if (mine) {
+                ; 1) a listed block: the rarity comes from the list, never from the screen
+                lk := BlockLookup(block)
+                if (IsObject(lk) && !lk.exact) {
+                    ; a near-match is double-checked: if the digits on screen clearly say something
+                    ; else, it is probably an unlisted block with a similar name
+                    chk := RareBracket(wl, logFile)
+                    if (chk != "" && chk != lk.rarity) {
+                        if (logFile != "")
+                            FileAppend, % "    name looks like " lk.name " but the screen says " chk ", so it is not used`r`n", %logFile%
+                        lk := ""
+                    }
+                }
+                if (IsObject(lk)) {
+                    known := true, exact := lk.exact, block := lk.name, br := lk.rarity
+                } else {
+                    ; 2) not on the list: read the [1/xxx] on screen (see RareBracket)
+                    br := RareBracket(wl, logFile)
+                    if (br = "" && complete)
+                        br := rarity
+                }
+            }
+            if (logFile != "")
+                FileAppend, % "    block: " block "   player: " who "   rarity: " ((br != "") ? br : "-") (known ? (exact ? "  (from the block list)" : "  (from the block list, close match)") : "") "   your name (" PlayerName "): " (mine ? "MATCH" : "no match") "`r`n", %logFile%
+        } else if (logFile != "")
+            FileAppend, % "    could not split it into block / player / rarity`r`n", %logFile%
+    }
+    if (!IsObject(pend)) {
+        if (!seen)
+            return ""
+        if (ok && !mine) {
+            if (logFile = "")
+                FileAppend, % A_Now " - rare block for another player: " block " / " who "`n", %A_ScriptDir%\BMR.log
+            return ""
+        }
+        ; an exact match with a listed block needs no second look
+        if (ok && known && exact)
+            return {block: block, rarity: br}
+        pend := {mine: ok, t: A_TickCount, n: 0, votes: {}, blocks: {}, known: {}, knownRar: {}}
+        if (ok)
+            RareVote(pend, block, br, known)
+        return ""
+    }
+    if (ok && mine) {
+        pend.mine := true
+        if (known && exact) {
+            pend := ""
+            return {block: block, rarity: br}
+        }
+        if (RareVote(pend, block, br, known) >= 2)
+            return RareDecide(pend)
+    } else if (ok && !pend.mine) {
+        pend := ""          ; it was someone else's find
+        return ""
+    }
+    if (A_TickCount - pend.t > 5000)
+        return RareDecide(pend)
+    return ""
+}
+
+; "SPAVVNED", "SPAWNEO" ... -> "SPAWNED", so one misread letter can not hide the whole message
+FixSpawned(t) {
+    if (t = "" || InStr(t, "SPAWNED"))
+        return t
+    out := ""
+    for i, line in StrSplit(t, "`n") {
+        if (StrLen(line) >= 12) {
+            ws := StrSplit(line, " ")
+            for j, w in ws
+                if (StrLen(w) >= 5 && StrLen(w) <= 9 && Lev(Format("{:U}", w), "SPAWNED") <= 2)
+                    ws[j] := "SPAWNED"
+            line := ""
+            for j, w in ws
+                line .= (j > 1 ? " " : "") w
+        }
+        out .= (i > 1 ? "`n" : "") line
+    }
+    return out
+}
+
+; true while the black bars of the rare block cutscene are at the top and bottom of the screen
+CutsceneUp() {
+    global R
+    hdc := ScrDC()
+    dark := true
+    for _, y in [Round(62 * R), A_ScreenHeight - Round(12 * R)] {
+        hdcM := DllCall("CreateCompatibleDC", "Ptr", hdc, "Ptr")
+        VarSetCapacity(bi, 40, 0)
+        NumPut(40, bi, 0, "UInt"), NumPut(A_ScreenWidth, bi, 4, "Int"), NumPut(-1, bi, 8, "Int"), NumPut(1, bi, 12, "UShort"), NumPut(32, bi, 14, "UShort")
+        bits := 0
+        hbm := DllCall("CreateDIBSection", "Ptr", hdcM, "Ptr", &bi, "UInt", 0, "Ptr*", bits, "Ptr", 0, "UInt", 0, "Ptr")
+        obm := DllCall("SelectObject", "Ptr", hdcM, "Ptr", hbm, "Ptr")
+        DllCall("BitBlt", "Ptr", hdcM, "Int", 0, "Int", 0, "Int", A_ScreenWidth, "Int", 1, "Ptr", hdc, "Int", 0, "Int", y, "UInt", 0x00CC0020)
+        Loop, 24
+        {
+            c := NumGet(bits + Floor(A_ScreenWidth * (0.14 + 0.03 * (A_Index - 1))) * 4, "UInt")
+            if (((c >> 16) & 255) > 8 || ((c >> 8) & 255) > 8 || (c & 255) > 8) {
+                dark := false
+                break
+            }
+        }
+        DllCall("SelectObject", "Ptr", hdcM, "Ptr", obm)
+        DllCall("DeleteObject", "Ptr", hbm)
+        DllCall("DeleteDC", "Ptr", hdcM)
+        if (!dark)
+            break
+    }
+    ScrFree(hdc)
+    return dark
+}
+
+; counts one reading; returns how many reads now agree on this rarity
+RareVote(pend, block, br, known := false) {
+    if (known) {
+        pend.known[block] := (pend.known.HasKey(block) ? pend.known[block] : 0) + 1
+        pend.knownRar[block] := br
+        return pend.known[block]
+    }
+    if (block != "")
+        pend.blocks[block] := (pend.blocks.HasKey(block) ? pend.blocks[block] : 0) + 1
+    if (br = "")
+        return 0
+    pend.votes[br] := (pend.votes.HasKey(br) ? pend.votes[br] : 0) + 1
+    return pend.votes[br]
+}
+
+; the most common block name and rarity (ties: the longer one); clears pend
+RareDecide(ByRef pend) {
+    p := pend
+    pend := ""
+    if (!p.mine) {
+        DebugLog("a rare block message was on screen, but no name could be read from it")
+        return ""
+    }
+    ; a listed block that was matched wins, with its rarity from the list
+    kb := "", kn := 0
+    for k, c in p.known
+        if (c > kn || (c = kn && StrLen(k) > StrLen(kb)))
+            kb := k, kn := c
+    if (kb != "")
+        return {block: kb, rarity: p.knownRar[kb]}
+    bb := "", bn := 0
+    for k, c in p.blocks
+        if (c > bn || (c = bn && StrLen(k) > StrLen(bb)))
+            bb := k, bn := c
+    rr := "", rn := 0
+    for k, c in p.votes
+        if (c > rn || (c = rn && StrLen(k) > StrLen(rr)))
+            rr := k, rn := c
+    if (bb = "")
+        return ""
+    return {block: bb, rarity: (rr != "") ? rr : "Unknown rarity"}
+}
+
+; ---------- RARE+ CRATES: "A <Rarity> Crate is in the Crate Shop!" near the top of the screen ----------
+CrateScan() {
+    global ocrBusy
+    static seen := {}
+    if (ocrBusy)
+        return
+    for _, rar in CrateRead(t) {
+        ; the message stays up for a few seconds: report each rarity once
+        if (seen.HasKey(rar) && A_TickCount - seen[rar] < 120000)
+            continue
+        seen[rar] := A_TickCount
+        OnCrate(rar)
+    }
+}
+
+; reads the message area once -> the rarities announced right now, e.g. ["Epic"]. text = what was read.
+; The name decides. If the name can not be read but it is written in red, it is a Mythical crate.
+CrateRead(ByRef text, logFile := "") {
+    global R
+    out := []
+    text := OcrRegion(A_ScreenWidth * 0.25, A_ScreenHeight * 0.035, A_ScreenWidth * 0.50, A_ScreenHeight * 0.13, (R >= 1) ? 0.75 : 1, false, words)
+    if (text = "")
+        return out
+    for i, line in StrSplit(text, "`n") {
+        if (!IsCrateLine(line))
+            continue
+        rar := ParseCrate(line)
+        if (rar = "") {
+            red := CrateRed(words, i, around)
+            if (logFile != "")
+                FileAppend, % "    crate message without a readable rarity: " Round(red * 100) "% red text (background " Round(around * 100) "%)`r`n", %logFile%
+            if (red >= 0.06 && around < red / 2)
+                rar := "Mythical"
+        }
+        if (rar != "")
+            out.Push(rar)
+    }
+    return out
+}
+
+CrateNames(list) {
+    s := ""
+    for i, rar in list
+        s .= (i > 1 ? " + " : "") rar " crate"
+    return s
+}
+
+; does this line look like "... is in the ... Crate Shop!"? ("Crate Shop restocked!" and name tags do not)
+IsCrateLine(line) {
+    s := Format("{:U}", RegExReplace(line, "[^A-Za-z]"))
+    p := InStr(s, "INTHE")
+    if (!p)
+        p := FuzzyFind(s, "ISINTHE", 2)
+    if (!p)
+        return false
+    rest := SubStr(s, p)
+    return (FuzzyFind(rest, "CRATE", 1) || FuzzyFind(rest, "SHOP", 1)) ? true : false
+}
+
+; share of red pixels where the crate's name is written (left of "is in the"), and just below the text
+CrateRed(words, ln, ByRef around) {
+    around := 0, inW := ""
+    for _, wd in words {
+        if (wd.ln = ln && RegExMatch(wd.t, "i)^i[sn]")) {
+            inW := wd
+            break
+        }
+    }
+    if (!IsObject(inW) || inW.h < 4)
+        return 0
+    hh := inW.h
+    around := RedShare(inW.x - 11 * hh, inW.y + hh * 1.35, 10.5 * hh, hh * 0.3)
+    return RedShare(inW.x - 11 * hh, inW.y, 10.5 * hh, hh)
+}
+
+; share of clearly red pixels in a screen area (orange, purple and pink do not count)
+RedShare(x, y, w, h) {
+    x := Round(x), y := Round(y), w := Round(w), h := Round(h)
+    x := (x < 0) ? 0 : x
+    if (w < 2 || h < 2)
+        return 0
+    hdcS := ScrDC()
+    hdcM := DllCall("CreateCompatibleDC", "Ptr", hdcS, "Ptr")
+    VarSetCapacity(bi, 40, 0)
+    NumPut(40, bi, 0, "UInt"), NumPut(w, bi, 4, "Int"), NumPut(-h, bi, 8, "Int"), NumPut(1, bi, 12, "UShort"), NumPut(32, bi, 14, "UShort")
+    bits := 0
+    hbm := DllCall("CreateDIBSection", "Ptr", hdcM, "Ptr", &bi, "UInt", 0, "Ptr*", bits, "Ptr", 0, "UInt", 0, "Ptr")
+    obm := DllCall("SelectObject", "Ptr", hdcM, "Ptr", hbm, "Ptr")
+    DllCall("BitBlt", "Ptr", hdcM, "Int", 0, "Int", 0, "Int", w, "Int", h, "Ptr", hdcS, "Int", x, "Int", y, "UInt", 0x00CC0020)
+    hit := 0, n := 0, py := 0
+    while (py < h) {
+        px := 0
+        while (px < w) {
+            c := NumGet(bits + (py * w + px) * 4, "UInt")
+            r0 := (c >> 16) & 255, g0 := (c >> 8) & 255, b0 := c & 255
+            if (r0 > 140 && r0 - g0 > 70 && r0 - b0 > 70 && Abs(g0 - b0) < 55)
+                hit++
+            n++, px += 2
+        }
+        py += 2
+    }
+    DllCall("SelectObject", "Ptr", hdcM, "Ptr", obm)
+    DllCall("DeleteObject", "Ptr", hbm)
+    DllCall("DeleteDC", "Ptr", hdcM)
+    ScrFree(hdcS)
+    return n ? hit / n : 0
+}
+
+; ---------- "Test crate detection" button ----------
+; for 60 seconds, reads the crate message area of whatever is on screen (a video or picture works too).
+; Everything goes to BMR_cratetest.txt; the first match also sends a TEST crate message.
+StartCrateTest() {
+    global CrateTestEnd, CrateTestSent, CrateTestImgs
+    CrateTestEnd := A_TickCount + 60000, CrateTestSent := "", CrateTestImgs := 0
+    f := A_ScriptDir "\BMR_cratetest.txt"
+    try FileDelete, %A_ScriptDir%\debug_crate_*.png
+    try FileDelete, %f%
+    FileAppend, % "BMR crate test  " A_Now "  screen " A_ScreenWidth "x" A_ScreenHeight "`r`n", %f%
+    if (!(Opt["pings_master"] && Opt["ping_rarecrate"]))
+        FileAppend, % "NOTE: 'Notify when a rare crate spawns' is off in the Alerts tab, so real crates are counted but not sent`r`n", %f%
+    JS("toast", "Crate test running for 60 seconds")
+    SetTimer, CrateTestLabel, 700
+}
+
+CrateTestTick() {
+    global CrateTestEnd, CrateTestSent, CrateTestImgs, OcrFile
+    static last := ""
+    f := A_ScriptDir "\BMR_cratetest.txt"
+    if (A_TickCount > CrateTestEnd) {
+        SetTimer, CrateTestLabel, Off
+        last := ""
+        FileAppend, % "done: " ((CrateTestSent != "") ? "detected " CrateTestSent : "no rare crate was read") "`r`n", %f%
+        JS("toast", (CrateTestSent != "") ? "Crate test: detected " CrateTestSent : "Crate test: nothing detected (see BMR_cratetest.txt)")
+        return
+    }
+    cr := CrateRead(t, f)
+    t := RegExReplace(t, "\s+", " ")
+    if (t != "" && t != last) {
+        last := t
+        FileAppend, % A_Hour ":" A_Min ":" A_Sec "  read: " t "  ->  " (cr.Length() ? CrateNames(cr) : "no rare crate") "`r`n", %f%
+        if (CrateTestImgs < 10 && FuzzyFind(Format("{:U}", RegExReplace(t, "[^A-Za-z]")), "CRATE", 1)) {
+            CrateTestImgs++
+            try FileCopy, %OcrFile%, %A_ScriptDir%\debug_crate_%CrateTestImgs%.png, 1
+        }
+    }
+    if (cr.Length() && CrateTestSent = "") {
+        CrateTestSent := CrateNames(cr)
+        FileAppend, % "    -> sent a test message for: " cr[1] "`r`n", %f%
+        HookRareCrate(cr[1], true, true)
+        JS("toast", "Crate test: detected " CrateTestSent)
+    }
+}
+
+; finds the rarity in a line like "A Rare Crate is in the Crate Shop!" (allows a misread letter or two)
+ParseCrate(text) {
+    static names := ["Legendary", "Mythical", "Mythic", "Epic", "Rare"]
+    for _, line in StrSplit(text, "`n") {
+        s := Format("{:U}", RegExReplace(line, "[^A-Za-z]"))
+        p := FuzzyFind(s, "CRATE", 1)
+        if (!p)
+            continue
+        pre := SubStr(s, 1, p - 1)
+        post := SubStr(s, p + 5)
+        ; the rest of the line must look like "is in the Crate Shop" (a crate's name tag alone does not count)
+        if (!(FuzzyFind(post, "SHOP", 1) || InStr(post, "ISIN") || InStr(post, "INTHE")))
+            continue
+        best := "", bestD := 99, lp := StrLen(pre)
+        for _, nm in names {
+            u := Format("{:U}", nm)
+            L := StrLen(u)
+            tol := (L >= 6) ? 2 : 1
+            n := L - tol
+            while (n <= L + 1) {
+                if (n >= 3 && n <= lp) {
+                    d := Lev(SubStr(pre, lp - n + 1), u)
+                    if (d <= tol && d < bestD)
+                        best := nm, bestD := d
+                }
+                n++
+            }
+        }
+        if (best != "")
+            return (best = "Mythic") ? "Mythical" : best
+    }
+    return ""
+}
+
+; position of the first piece of s that matches w with at most tol wrong letters (0 = none)
+FuzzyFind(s, w, tol) {
+    L := StrLen(w), cnt := StrLen(s) - L + 1
+    if (cnt < 1)
+        return 0
+    Loop, %cnt%
+    {
+        if (Lev(SubStr(s, A_Index, L), w) <= tol)
+            return A_Index
+    }
+    return 0
+}
+
+OnCrate(rar) {
+    global lifeCrates, Opt
+    ping := Opt["pings_master"] && Opt["ping_rarecrate"]
+    if (ping)
+        HookRareCrate(rar, true, false)
+    lifeCrates++
+    DebugLog("rare crate: " rar (ping ? "" : " - not sent: 'Notify when a rare crate spawns' is off (Alerts tab)"))
+    try SaveStats()
+    UpdateStatsUI()
+    JS("crateFound", rar)
+}
+
+; Rare blue, Epic purple, Legendary orange, Mythical pink-red
+HookRareCrate(rar, ping, test) {
+    global CurBiome, BName
+    static col := {Rare: 4033535, Epic: 12603120, Legendary: 16751135, Mythical: 16723311}
+    now := UnixNow()
+    slot := now - Mod(now, 600)
+    desc := "# " Format("{:U}", rar) " CRATE`nA **" rar " Crate** is in the Crate Shop!"
+    bn := (CurBiome != "") ? BName[CurBiome] : "Unknown"
+    f := HookField("\ud83c\udfb2 Rarity", rar, true, true) "," HookField("\u23f0 Spotted", "<t:" now ":T> (<t:" now ":R>)", true, true)
+        . "," HookField("\ud83d\udd04 Next restock", "<t:" (slot + 600) ":R>", true, true) "," HookField("\ud83c\udf0d Biome", bn, true, true)
+    m := ping ? BuildMention() : ""
+    title := "\ud83d\udce6 " rar " Crate in the Shop!" (test ? " (TEST)" : "")
+    QueueHook(HookPayload(title, desc, col.HasKey(rar) ? col[rar] : 4033535, f, m, (m != "") ? "A **" rar " Crate** is in the Crate Shop!" : ""), test ? "Test rare crate" : rar " crate", test)
+}
+
+; ---------- KNOWN RARE BLOCKS (1 in 1,000,000 and rarer) ----------
+; Base rarities from the in-game index (74 blocks). Inverted = x10, Chromatic = x25.
+; A rare find whose name matches this list ALWAYS uses this rarity (the digits on screen are not used).
+BlockTable() {
+    static T := ""
+    if (IsObject(T))
+        return T
+    T := []
+        src := "Imperial=1000000|Thermos=1000000|Encryption=1048576|Atonion=1111111|Helion=2500000|Purity=2500000|Ethereal=3000000|Puzzlar=3141592|Tesseract=3200000|Glitchnado=3303303|Borealis=3511000"
+        src .= "|Sovereign=4500000|Geode=4750000|Forsaken=4800000|Amorphalus=5000000|Voidrinyx=6666666|Vaporwave=8000000|Exagonios=9500000|Beyond=10000000|Firewall=10485760|Ignityx=10666000|Corrupt Drive=15404000"
+        src .= "|Whirlpool=20000000|Social=21000444|Wish=22222222|Glimmer=25000000|Missing=33700000|Quantumyx=50000000|Regalia=55000000|Expanse=75000000|VISUALISE=88000088|Mercury=100080000|Cyberspace=100663296"
+        src .= "|Amalgam=111333777|Jellyfish=112500000|Daydream=150000000|Desolate=200000000|World Gate=200000000|ANSWER=242424242|Primordial=250000000|Unbinilium=250120000|Terminus=299999999|V'galith=300000000"
+        src .= "|Haunt=311000000|Gaia=350000000|DOGE DANCE!!!=388883838|Wither=400000000|Ether=400000004|Prismatic=500000000|Chromanomaly=505404303|Complex Major=512512512|Unlock=625396204|Sacrinare=666666666"
+        src .= "|Caverna=750000000|Veyra=800000000|Onyx=850000000|E.O.K.=900000000|Cosana=999999999|Hypergiant=1000000000|Iris=1000000000|Galactic Rift=1000000007|Andromeda=1068470833|VIRTUE=1111111111|Thing=1234567890"
+        src .= "|Euphoria=1500000000|Grim=1750000000|Convergence=2000000000|Photolume=2299792458|Oracle=3333333333|Collapse=3500000000|Glacier=4000000000|Controller=4040404040|Event Horizon=6618618618"
+        src .= "|Zenith=19999999999"
+    for _, e in StrSplit(src, "|") {
+        p := InStr(e, "=")
+        nm := SubStr(e, 1, p - 1)
+        T.Push({name: nm, key: BlockKey(nm), n: SubStr(e, p + 1)})
+    }
+    return T
+}
+
+; name -> letters and digits only, upper case, with look-alike characters folded together
+; (I l 1 | -> I, O 0 -> O, S 5 -> S), so "lris", "E.O.K." or "DOGE DANCE" still match
+BlockKey(s) {
+    s := RegExReplace(Format("{:U}", s), "[^A-Z0-9|]")
+    s := StrReplace(s, "L", "I"), s := StrReplace(s, "1", "I"), s := StrReplace(s, "|", "I")
+    s := StrReplace(s, "0", "O"), s := StrReplace(s, "5", "S")
+    return s
+}
+
+; "Inverted Quantumyx" -> {name: "Inverted Quantumyx", rarity: "1/500,000,000", exact: true}
+; A misread letter or two is allowed, but only when one listed name is clearly the closest.
+; Returns "" when the name is not (clearly) one of the listed blocks.
+BlockLookup(raw) {
+    s := BlockKey(raw)
+    mut := "", mult := 1
+    if (StrLen(s) > 9 && Lev(SubStr(s, 1, 9), "CHROMATIC") <= 2)
+        mut := "Chromatic", mult := 25, s := SubStr(s, 10)
+    else if (StrLen(s) > 8 && Lev(SubStr(s, 1, 8), "INVERTED") <= 2)
+        mut := "Inverted", mult := 10, s := SubStr(s, 9)
+    if (s = "")
+        return ""
+    best := "", bd := 99, sec := 99
+    for _, b in BlockTable() {
+        d := Lev(s, b.key)
+        if (d < bd)
+            sec := bd, bd := d, best := b
+        else if (d < sec)
+            sec := d
+    }
+    if (!IsObject(best))
+        return ""
+    L := StrLen(best.key)
+    allow := (L <= 4) ? 1 : ((L <= 7) ? 2 : Floor(L / 3) + 1)
+    if (bd > allow || (bd > 0 && sec - bd < 2))
+        return ""
+    return {name: ((mut != "") ? mut " " : "") best.name, rarity: "1/" Commas(best.n * mult), exact: (bd = 0)}
+}
+
+; 1234567 -> "1,234,567"
+Commas(n) {
+    s := n "", out := ""
+    while (StrLen(s) > 3) {
+        out := "," SubStr(s, -2) out
+        s := SubStr(s, 1, StrLen(s) - 3)
+    }
+    return s out
+}
+
+; Reads just the "[1/xxx]" part. It sits right after your name, so that small area is captured on its
+; own in high contrast with the text about 56 px tall. BMR then reads the digits itself
+; (GlyphRarity), because Windows OCR is unreliable on this font. Windows OCR is only the backup.
+; Returns "1/xxx" or "".
+RareBracket(words, logFile := "") {
+    global PlayerName, RareTestImgs
+    box := ""
+    if (!IsObject(words))
+        return ""
+    for _, wd in words {
+        if (NameMatch(wd.t, PlayerName) && (!IsObject(box) || wd.x > box.x))
+            box := wd
+    }
+    if (!IsObject(box) || box.h < 4)
+        return ""
+    hh := box.h
+    brX := Round(box.x + box.w + hh * 0.1), brY := Round(box.y - hh * 0.4)
+    brW := Round(hh * 12), brH := Round(hh * 1.8)
+    brX := (brX < 0) ? 0 : brX, brY := (brY < 0) ? 0 : brY
+    brW := (brX + brW > A_ScreenWidth) ? A_ScreenWidth - brX : brW
+    brH := (brY + brH > A_ScreenHeight) ? A_ScreenHeight - brY : brH
+    if (brW < 8 || brH < 8)
+        return ""
+    ; 1) BMR's own digit reader
+    gf := A_Temp "\bmr_rarity.png"
+    if (CapturePng(brX, brY, brW, brH, gf, 56 / hh, true)) {
+        num := GlyphRarity(gf, shapes)
+        if (logFile != "") {
+            FileAppend, % "    digit reader: " shapes "  ->  " ((num != "") ? num : "no valid number") "`r`n", %logFile%
+            if (RareTestImgs < 24) {
+                RareTestImgs++
+                FileCopy, %gf%, %A_ScriptDir%\debug_rare_%RareTestImgs%_bracket.png, 1
+            }
+        }
+        if (num != "")
+            return num
+    }
+    ; 2) backup: Windows OCR on the same area
+    for _, tr in [[true, 56], [false, 56]] {
+        sc := tr[2] / hh
+        sc := (sc < 0.5) ? 0.5 : ((sc > 4) ? 4 : sc)
+        t2 := OcrRegion(brX, brY, brW, brH, sc, tr[1])
+        num := RareFromBracket(t2)
+        if (logFile != "")
+            FileAppend, % "    windows ocr (" (tr[1] ? "contrast" : "normal") "): " RegExReplace(t2, "\s+", " ") "  ->  " ((num != "") ? num : "-") "`r`n", %logFile%
+        if (num != "")
+            return num
+    }
+    return ""
+}
+
+; ---------- BMR's own reader for "[1/10,000,000]" ----------
+; The high-contrast picture is cut into characters at the empty columns between them. Each character
+; is sorted by its size and position: a tall narrow one is a bracket, a tall one a slash, a small low
+; one a comma, the rest digits. Every digit is matched against hud\digits.txt: the digit shapes of
+; 12 bold fonts plus real game samples, each as an 8 x 12 grid of how much ink is in each cell.
+; shapes receives what was seen, e.g. "[1/10,000,000[" (both brackets show as "[").
+GlyphRarity(file, ByRef shapes := "") {
+    shapes := ""
+    T := DigitTemplates()
+    if (T.Length() = 0)
+        return ""
+    GdipStart()
+    p := 0
+    DllCall("gdiplus\GdipCreateBitmapFromFile", "WStr", file, "Ptr*", p)
+    if (!p)
+        return ""
+    w := 0, h := 0
+    DllCall("gdiplus\GdipGetImageWidth", "Ptr", p, "UInt*", w)
+    DllCall("gdiplus\GdipGetImageHeight", "Ptr", p, "UInt*", h)
+    if (w < 4 || h < 4 || w * h > 600000) {
+        DllCall("gdiplus\GdipDisposeImage", "Ptr", p)
+        return ""
+    }
+    ; dark pixels -> 1 byte each, and how many dark pixels each column has
+    VarSetCapacity(mk, w * h, 0)
+    cols := []
+    Loop, %w%
+        cols[A_Index] := 0
+    VarSetCapacity(rect, 16, 0), NumPut(w, rect, 8, "Int"), NumPut(h, rect, 12, "Int")
+    VarSetCapacity(bd, 16 + 2 * A_PtrSize, 0)
+    if (DllCall("gdiplus\GdipBitmapLockBits", "Ptr", p, "Ptr", &rect, "UInt", 1, "Int", 0x26200A, "Ptr", &bd) != 0) {
+        DllCall("gdiplus\GdipDisposeImage", "Ptr", p)
+        return ""
+    }
+    stride := NumGet(bd, 8, "Int"), scan := NumGet(bd, 16, "Ptr")
+    y := 0
+    while (y < h) {
+        row := scan + y * stride, base := y * w, x := 0
+        while (x < w) {
+            c := NumGet(row + x * 4, "UInt")
+            if (((c >> 16 & 255) * 299 + (c >> 8 & 255) * 587 + (c & 255) * 114) < 169500) {
+                NumPut(1, mk, base + x, "UChar")
+                cols[x + 1]++
+            }
+            x++
+        }
+        y++
+    }
+    DllCall("gdiplus\GdipBitmapUnlockBits", "Ptr", p, "Ptr", &bd)
+    DllCall("gdiplus\GdipDisposeImage", "Ptr", p)
+    ; characters = runs of columns with at least 2 dark pixels
+    gl := [], inRun := false
+    Loop, %w%
+    {
+        x := A_Index - 1
+        if (cols[A_Index] >= 2 && !inRun)
+            gx0 := x, inRun := true
+        else if (cols[A_Index] < 2 && inRun)
+            gl.Push({x0: gx0, x1: x}), inRun := false
+    }
+    if (inRun)
+        gl.Push({x0: gx0, x1: w})
+    if (gl.Length() < 3)
+        return ""
+    hs := []
+    for _, g in gl {
+        g.y0 := -1, g.y1 := -1
+        y := 0
+        while (y < h) {
+            x := g.x0, any := false
+            while (x < g.x1) {
+                if (NumGet(mk, y * w + x, "UChar")) {
+                    any := true
+                    break
+                }
+                x++
+            }
+            if (any) {
+                if (g.y0 < 0)
+                    g.y0 := y
+                g.y1 := y + 1
+            }
+            y++
+        }
+        hs.Push(g.y1 - g.y0)
+    }
+    ; digit height = the middle height of the tall characters; digit top = the middle top of the digits
+    mx := 0
+    for _, v in hs
+        mx := (v > mx) ? v : mx
+    tall := []
+    for _, v in hs
+        if (v > 0.6 * mx)
+            tall.Push(v)
+    SortNums(tall)
+    dh := tall[Floor(tall.Length() / 2) + 1]
+    tops := []
+    for _, g in gl
+        if (Abs((g.y1 - g.y0) - dh) < 0.12 * dh)
+            tops.Push(g.y0)
+    SortNums(tops)
+    top := tops.Length() ? tops[Floor(tops.Length() / 2) + 1] : 0
+    for _, g in gl {
+        gh := g.y1 - g.y0, gw := g.x1 - g.x0
+        if (gh < 0.45 * dh && g.y0 > top + 0.5 * dh)
+            shapes .= ","
+        else if (gh > 1.12 * dh && gw < 0.6 * dh)
+            shapes .= "["
+        else if (gh > 1.05 * dh)
+            shapes .= "/"
+        else
+            shapes .= GlyphDigit(mk, w, g, T)
+    }
+    ; must look like [1/10,000,000 (anything before the first bracket is ignored)
+    if (RegExMatch(shapes, "\[(\d{1,3})/([1-9]\d{0,2}(?:,\d{3})*)(?!\d)", m)
+        || RegExMatch(shapes, "(\d)/([1-9]\d{0,2}(?:,\d{3})*)(?!\d)", m))
+        return m1 "/" m2
+    return ""
+}
+
+; one character -> the digit whose 8 x 12 ink grid (and width/height) is closest
+GlyphDigit(ByRef mk, w, g, T) {
+    gw := g.x1 - g.x0, gh := g.y1 - g.y0
+    q := []
+    Loop, 12
+    {
+        i := A_Index - 1
+        cy0 := (i * gh) // 12, cy1 := ((i + 1) * gh) // 12
+        cy1 := (cy1 > cy0) ? cy1 : cy0 + 1
+        Loop, 8
+        {
+            j := A_Index - 1
+            cx0 := (j * gw) // 8, cx1 := ((j + 1) * gw) // 8
+            cx1 := (cx1 > cx0) ? cx1 : cx0 + 1
+            n := 0, yy := cy0
+            while (yy < cy1) {
+                xx := cx0, rowBase := (g.y0 + yy) * w + g.x0
+                while (xx < cx1) {
+                    n += NumGet(mk, rowBase + xx, "UChar")
+                    xx++
+                }
+                yy++
+            }
+            q.Push(Floor(n / ((cy1 - cy0) * (cx1 - cx0)) * 15 + 0.5))
+        }
+    }
+    ar := Floor(gw / gh * 10 + 0.5)
+    ar := (ar > 15) ? 15 : ar
+    best := "?", bestD := 999999999
+    for _, tp in T {
+        d := 0
+        Loop, 96
+        {
+            e := q[A_Index] - tp.q[A_Index]
+            d += e * e
+        }
+        e := (ar - tp.ar) / 10 * 1.5
+        d := d / 225 + e * e
+        if (d != "" && d < bestD)
+            bestD := d, best := tp.d
+    }
+    return best
+}
+
+; hud\digits.txt: one line per sample: digit, space, width/height x10 (hex), 96 hex ink levels (0-f)
+DigitTemplates() {
+    static T := ""
+    if (IsObject(T))
+        return T
+    T := []
+    f := A_ScriptDir "\hud\digits.txt"
+    if (!FileExist(f))
+        return T
+    FileRead, txt, %f%
+    for _, ln in StrSplit(txt, "`n", "`r") {
+        if (StrLen(ln) < 99)
+            continue
+        ; each level is one hex character 0-f; InStr in this list gives its value (no hex-string maths)
+        q := [], bad := false
+        Loop, 96
+        {
+            v := InStr("0123456789abcdef", SubStr(ln, 3 + A_Index, 1)) - 1
+            if (v < 0)
+                bad := true
+            q.Push(v)
+        }
+        av := InStr("0123456789abcdef", SubStr(ln, 3, 1)) - 1
+        if (!bad && av >= 0)
+            T.Push({d: SubStr(ln, 1, 1), ar: av, q: q})
+    }
+    return T
+}
+
+; quick check that the digit samples loaded and compare properly (written to the rare test file)
+GlyphSelfTest() {
+    T := DigitTemplates()
+    n := T.Length()
+    if (n < 10)
+        return "digit samples loaded: " n " (hud\digits.txt missing or broken)"
+    ; every sample must find itself (distance 0); a "1" and a "0" must be clearly different
+    okSelf := 0
+    for i, tp in T {
+        d := 0
+        Loop, 96
+            d += (tp.q[A_Index] - tp.q[A_Index]) ** 2
+        okSelf += (d = 0) ? 1 : 0
+    }
+    d01 := 0
+    Loop, 96
+        d01 += (T[1].q[A_Index] - T[2].q[A_Index]) ** 2
+    ; full run of the digit reader on a saved picture of "[1/10,000,000]" (hud\digit_test.png)
+    res := GlyphRarity(A_ScriptDir "\hud\digit_test.png", seenShapes)
+    return "digit samples loaded: " n ", self check " okSelf "/" n ", 0 vs 1 difference " d01
+        . "`r`ndigit reader test picture: " seenShapes " -> " res ((res = "1/10,000,000") ? " (OK)" : " (PROBLEM: should be 1/10,000,000)")
+}
+
+SortNums(arr) {
+    n := arr.Length(), i := 2
+    while (i <= n) {
+        v := arr[i], j := i - 1
+        while (j >= 1 && arr[j] > v) {
+            arr[j + 1] := arr[j]
+            j--
+        }
+        arr[j + 1] := v
+        i++
+    }
+}
+
+; "[1/10,000,000]" (or misreads such as "[I/10.000.000]" or "[1 10,000,000]") -> "1/10,000,000"
+RareFromBracket(t) {
+    s := RegExReplace(t, "\s+", " ")
+    s := RegExReplace(s, "[Oo]", "0")
+    if (!RegExMatch(s, "[1Il|!\[]\s*[/\\]\s*([1-9][0-9,. ]*[0-9KMBkmb]|[1-9])", m))
+        if (!RegExMatch(s, "(?<![\d,.])([1-9]\d{0,2}(?:\s?[,.]\s?\d{3})+)(?!\d)", m))
+            return ""
+    num := RegExReplace(m1, "\s")
+    num := RegExReplace(num, "\.(?=\d{3}(\D|$))", ",")
+    num := RegExReplace(num, "[,.]+$")
+    return "1/" num
+}
+
+; splits "<Block> JUST SPAWNED FOR <Player> [1/xxx]". complete = the closing bracket was read too.
+ParseRare(text, ByRef block, ByRef who, ByRef rarity, ByRef complete := "") {
+    static num := "([1Il|!]\s*/\s*[0-9OoIl][0-9OoIl,.\s]*[0-9OoIlKMBkmb])"
+    lines := StrSplit(text, "`n")
+    complete := false
+    for i, line in lines {
+        line := Trim(RegExReplace(line, "\s+", " "))
+        ; "JUST" is often misread (OUST, JU5T ...), so any short word ending in UST is accepted
+        if (!RegExMatch(line, "i)^(.*?)\s*\b(?:HAS\W+)?(?:\S{0,2}[UV]\s?[S5]\s?T\W+)?SPAWN\w*\W+F[O0]R\W+(.+)$", m))
+            continue
+        block := RegExReplace(RegExReplace(m1, "i)\s+HAS$"), "^[^A-Za-z0-9]+|[^A-Za-z0-9]+$")
+        rest := m2
+        rarity := ""
+        ; the chance inside the brackets, e.g. [1/10,000,000]
+        p := RegExMatch(rest, "[\[\(\{|]\s*" num "\s*([\]\)\}|]?)", rx)
+        if (!p)
+            p := RegExMatch(rest, num "()", rx)
+        if (p) {
+            who := SubStr(rest, 1, p - 1)
+            rarity := RareNum(rx1)
+            complete := (rx2 != "")
+        } else {
+            who := rest
+            if (RegExMatch(lines[i + 1], num "\s*([\]\)\}|]?)", rx)) {
+                rarity := RareNum(rx1)
+                complete := (rx2 != "")
+            }
+        }
+        who := Trim(RegExReplace(who, "[\[\]\(\)\{\}:|]"), " ")
+        if (block = "" || who = "")
+            return false
+        if (rarity = "")
+            rarity := "Unknown rarity"
+        return true
+    }
+    return false
+}
+
+; "I / 10.000.000" -> "1/10,000,000" (fixes letters OCR mistakes for digits)
+RareNum(raw) {
+    s := RegExReplace(raw, "\s")
+    s := SubStr(s, InStr(s, "/") + 1)
+    s := RegExReplace(s, "[Oo]", "0")
+    s := RegExReplace(s, "[Il]", "1")
+    s := RegExReplace(s, "\.(?=\d{3}(\D|$))", ",")
+    return "1/" s
+}
+
+; display name check that forgives a couple of OCR mistakes
+NameMatch(seen, mine) {
+    a := RegExReplace(Format("{:U}", seen), "[^A-Z0-9]")
+    b := RegExReplace(Format("{:U}", mine), "[^A-Z0-9]")
+    if (a = "" || b = "")
+        return false
+    if (a = b || InStr(a, b) = 1)
+        return true
+    return Lev(a, b) <= (StrLen(b) >= 6 ? 2 : 1)
+}
+
+Lev(a, b) {
+    la := StrLen(a), lb := StrLen(b)
+    prev := []
+    Loop, % lb + 1
+        prev[A_Index] := A_Index - 1
+    Loop, %la%
+    {
+        i := A_Index
+        cur := [i]
+        ca := SubStr(a, i, 1)
+        Loop, %lb%
+        {
+            j := A_Index
+            cost := (ca == SubStr(b, j, 1)) ? 0 : 1
+            v := prev[j] + cost
+            v := (prev[j + 1] + 1 < v) ? prev[j + 1] + 1 : v
+            v := (cur[j] + 1 < v) ? cur[j] + 1 : v
+            cur[j + 1] := v
+        }
+        prev := cur
+    }
+    return prev[lb + 1]
+}
+
+OnRare(block, rarity, seenT := 0) {
+    global lifeRares, Opt, DetectMin, running, restartReq, restartAt
+    ; the message is queued before anything else, so nothing that goes wrong below can lose it
+    note := "message queued"
+    wantPing := Opt["pings_master"] && Opt["ping_rareblock"]
+    wantMsg := Opt["msgs_master"] && Opt["msg_rareblock"]
+    if (BelowDetectMin(rarity))          ; Detect Minimum (Webhook tab): blocks more common than this are not sent
+        note := "not sent: below Detect Minimum (1/" Commas(DetectMin) ")"
+    else if (!wantPing && !wantMsg)
+        note := "not sent: 'Notify when a rare block spawns' and 'Message when a rare block spawns' are both off (Alerts tab)"
+    else
+        QueueRareReport(block, rarity, wantPing, false, seenT)
+    if (running)                     ; a rare block was found: start a new cycle (after its message is sent)
+        restartReq := true, restartAt := 0
+    lifeRares++
+    DebugLog("rare find: " block " (" rarity ") - " note)
+    try SaveStats()
+    UpdateStatsUI()
+    JS("rareFound", block, rarity)
+}
+
+; true when the rarity is known and more common than Detect Minimum (unknown rarities are always sent)
+BelowDetectMin(rarity) {
+    global DetectMin
+    if (DetectMin <= 0 || !RegExMatch(rarity, "1/([\d,]+)", m))
+        return false
+    return (StrReplace(m1, ",") + 0) < DetectMin
+}
+
+; A rare find is sent 8 seconds after it appears: by then the announcement has gone and the
+; bottom-right icons (weather, time of day, luck, biome) can be read. Anything still unreadable is tried
+; again (up to 6 reads, 1 second apart); after that the last good reading is used.
+QueueRareReport(block, rarity, ping, test, seenT := 0) {
+    global RareQueue
+    static lastKey := "", lastT := 0
+    ; the same find is never queued twice (one message per rare block)
+    if (block "|" rarity = lastKey && A_TickCount - lastT < 30000)
+        return
+    lastKey := block "|" rarity, lastT := A_TickCount
+    clip := ""
+    try clip := ClipStart(seenT ? seenT : A_TickCount)      ; presses the clip hotkey 5 seconds after the find (Clips tab)
+    RareQueue.Push({clip: clip, block: block, rarity: rarity, ping: ping, test: test, found: UnixNow(), due: A_TickCount + 8000, tries: 0})
+    SetTimer, RareReportLabel, 250
+}
+
+RareReportTick() {
+    global RareQueue, ocrBusy, LastHud, LastLuck, CurBiome, ClipWait
+    if (RareQueue.Length() = 0) {
+        SetTimer, RareReportLabel, Off
+        return
+    }
+    job := RareQueue[1]
+    if (A_TickCount < job.due || ocrBusy)        ; not yet, or another screen read is half-way through
+        return
+    hud := ReadHud(true)
+    job.tries++
+    if (hud.tod != "Unknown")
+        LastHud := hud
+    if (hud.luck != "")
+        LastLuck := hud.luck
+    if ((hud.tod = "Unknown" || hud.luck = "" || hud.biome = "") && job.tries < 6) {
+        job.due := A_TickCount + 1000
+        return
+    }
+    ; fill anything still missing from the last good readings
+    if (hud.tod = "Unknown" && IsObject(LastHud))
+        hud.tod := LastHud.tod, hud.clock := LastHud.clock
+    if (hud.weather = "Unknown" && IsObject(LastHud))
+        hud.weather := LastHud.weather
+    if (hud.luck = "" && LastLuck != "")
+        hud.luck := LastLuck
+    RareQueue.RemoveAt(1)
+    bk := (hud.biome != "") ? hud.biome : CurBiome
+    if (IsObject(job.clip)) {                    ; sent by ClipTick as soon as the clip is ready (or has failed)
+        ClipWait.Push({clip: job.clip, block: job.block, rarity: job.rarity, hud: hud, ping: job.ping, test: job.test, biome: bk, found: job.found})
+        SetTimer, ClipLabel, 50
+        return
+    }
+    HookRare(job.block, job.rarity, hud, job.ping, job.test, bk, job.found)
+}
+
+; Navy normally, yellow-green for Inverted, red for Chromatic
+HookRare(block, rarity, hud, ping, test, biomeKey := "", foundT := 0, clip := "") {
+    global CurBiome, BName, PlayerName
+    color := InStr(block, "Chromatic") ? 16723968 : (InStr(block, "Inverted") ? 10145074 : 1981066)
+    now := foundT ? foundT : UnixNow()
+    desc := "# YOU FOUND`n# " block "`n## " rarity
+    bk := (biomeKey != "") ? biomeKey : CurBiome
+    bn := (bk != "") ? BName[bk] : "Unknown"
+    f := HookField("\ud83c\udf0d Biome", bn, true, true) "," HookField("\u2601\ufe0f Weather", hud.weather, true, true)
+        . "," HookField("\ud83d\udd52 Time of day", TodText(hud), true, true) "," HookField("\ud83c\udf40 Luck", (hud.luck != "") ? hud.luck : "Unknown", true, true)
+        . "," HookField("\u23f0 Found", "<t:" now ":R>", true, true)
+    title := "\ud83c\udf89 RARE FIND" (test ? " (TEST)" : "")
+    json := HookPayload(title, desc, color, f, ping ? BuildMention() : ""), label := test ? "Test rare find" : "Rare find: " block
+    if (clip = "") {
+        QueueHook(json, label, test)
+        return
+    }
+    ; with a clip: first the box with the video inside; if Discord refuses that, the normal message with the video
+    ; below it, and at last the message alone
+    QueueHook(RareVideoJson(block, rarity, hud, bn, color, now, ping ? BuildMention() : "", test), label, test, clip, true, [{json: json, img: clip}, {json: json, img: ""}])
+}
+
+; ------------------------------ HUD: BIOME / WEATHER / TIME OF DAY / LUCK ------------------------------
+; The bottom-right icons sit in a row, 109.45 px apart (on a 1440p screen). From right to left:
+; Friend Luck, clover (luck), weather (only when there is weather), biome, time of day, the rest.
+; The clover is found first and the others are looked for right next to it, so new icons at either
+; end of the row do not matter. Every spot is cut into an 11 x 9 grid of average colours and compared
+; with hud\icons.txt. The closest icon wins if it is close enough AND clearly closer than the runner-up
+; (real icons score 0-10, wrong ones 25+), so a few odd pixels can not hide an icon.
+HudScan() {
+    global R, HudInfo
+    static order := ["overworld", "arctic", "void", "hell", "heaven", "glitch", "golden", "day", "night", "rainy", "foggy"]
+    h := {ok: false, clover: -1, tod: "", weather: "", biome: "", todSlot: -1}
+    HudInfo := ""
+    if (!IsObject(HudIcons()))
+        return h
+    S := HudGrab()
+    ; the clover: one of the first 6 spots from the right
+    k := 0
+    while (k < 6) {
+        sc := HudScore(HudCells(S, k, 0, 0), "clover", 22)
+        if (sc < 22) {
+            h.clover := k, h.ok := true
+            HudInfo .= "spot " k ": clover (" Round(sc, 1) ")"
+            break
+        }
+        k++
+    }
+    if (h.ok) {
+        Loop, 3
+        {
+            k := h.clover + A_Index
+            nm := HudBest(S, k, order, sc, sec)
+            HudInfo .= "  |  spot " k ": " ((nm != "") ? nm : "not recognised") " (" Round(sc, 1) ", next " Round(sec, 1) ")"
+            if (nm = "")
+                continue
+            if (nm = "day" || nm = "night") {
+                h.tod := nm, h.todSlot := k
+                break                                ; time of day is the last one of interest
+            }
+            if (nm = "rainy" || nm = "foggy")
+                h.weather := nm
+            else
+                h.biome := nm
+        }
+    }
+    DllCall("SelectObject", "Ptr", S.dc, "Ptr", S.obm)
+    DllCall("DeleteObject", "Ptr", S.bm)
+    DllCall("DeleteDC", "Ptr", S.dc)
+    return h
+}
+
+; the closest icon for one spot, or "" when nothing is clearly right
+HudBest(S, k, names, ByRef best, ByRef second) {
+    static shifts := [[0, 0], [-4, 0], [4, 0], [0, -4], [0, 4]]
+    for i, sh in shifts {                            ; a few px off is tried only when the exact spot fails
+        cells := HudCells(S, k, sh[1], sh[2])
+        b := 999, s2 := 999, nm := ""
+        for _, n in names {
+            sc := HudScore(cells, n, 999)
+            if (sc < b)
+                s2 := b, b := sc, nm := n
+            else if (sc < s2)
+                s2 := sc
+        }
+        if (i = 1)
+            best := b, second := s2
+        if (b < 22 && s2 - b >= 8) {
+            best := b, second := s2
+            return nm
+        }
+        if (b > 45)
+            break
+    }
+    return ""
+}
+
+; average colour difference between a spot and an icon (0 = identical); stops early past "limit"
+HudScore(cells, name, limit) {
+    T := HudIcons()
+    if (!T.HasKey(name))
+        return 999
+    sum := 0, n := T[name].Length(), mx := limit * 3 * n
+    for _, q in T[name] {
+        c := cells[q[1]]
+        if (!IsObject(c))
+            return 999
+        sum += Abs(c[1] - q[2]) + Abs(c[2] - q[3]) + Abs(c[3] - q[4])
+        if (sum > mx)
+            return 999
+    }
+    return sum / (3 * n)
+}
+
+; copies the icon row into memory once
+HudGrab() {
+    global R
+    S := {}
+    S.w := Round(1010 * R), S.h := Round(150 * R)
+    S.w := (S.w > A_ScreenWidth) ? A_ScreenWidth : S.w
+    hdcS := ScrDC()
+    S.dc := DllCall("CreateCompatibleDC", "Ptr", hdcS, "Ptr")
+    VarSetCapacity(bi, 40, 0)
+    NumPut(40, bi, 0, "UInt"), NumPut(S.w, bi, 4, "Int"), NumPut(-S.h, bi, 8, "Int"), NumPut(1, bi, 12, "UShort"), NumPut(32, bi, 14, "UShort")
+    bits := 0
+    S.bm := DllCall("CreateDIBSection", "Ptr", S.dc, "Ptr", &bi, "UInt", 0, "Ptr*", bits, "Ptr", 0, "UInt", 0, "Ptr")
+    S.obm := DllCall("SelectObject", "Ptr", S.dc, "Ptr", S.bm, "Ptr")
+    DllCall("BitBlt", "Ptr", S.dc, "Int", 0, "Int", 0, "Int", S.w, "Int", S.h, "Ptr", hdcS, "Int", A_ScreenWidth - S.w, "Int", A_ScreenHeight - S.h, "UInt", 0x00CC0020)
+    ScrFree(hdcS)
+    S.bits := bits
+    return S
+}
+
+; 11 x 9 average colours (each from 3 x 3 pixels) of icon spot k, moved by dx, dy
+HudCells(S, k, dx, dy) {
+    global R
+    out := [], bits := S.bits, sw := S.w, sh := S.h
+    if (!bits)
+        return out
+    cx := sw - (68.5 + k * 109.45) * R
+    Loop, 9
+    {
+        j := A_Index - 1
+        Loop, 11
+        {
+            i := A_Index - 1
+            sr := 0, sg := 0, sb := 0, n := 0
+            Loop, 3
+            {
+                y := Floor(sh + (-145 + j * 10 + (A_Index - 0.5) * 10 / 3 + dy) * R)
+                if (y < 0 || y >= sh)
+                    continue
+                Loop, 3
+                {
+                    x := Floor(cx + (-55 + i * 10 + (A_Index - 0.5) * 10 / 3 + dx) * R)
+                    if (x < 0 || x >= sw)
+                        continue
+                    c := NumGet(bits + (y * sw + x) * 4, "UInt")
+                    sr += (c >> 16) & 255, sg += (c >> 8) & 255, sb += c & 255, n++
+                }
+            }
+            out.Push(n ? [sr / n, sg / n, sb / n] : "")
+        }
+    }
+    return out
+}
+
+; hud\icons.txt: one icon per line - name, then "cell:RRGGBB" for every grid cell the icon covers fully
+HudIcons() {
+    static T := ""
+    if (IsObject(T))
+        return T
+    f := A_ScriptDir "\hud\icons.txt"
+    if (!FileExist(f))
+        return ""
+    FileRead, txt, %f%
+    T := {}
+    for _, ln in StrSplit(txt, "`n", "`r") {
+        p := StrSplit(ln, " ")
+        if (p.Length() < 5)
+            continue
+        a := []
+        for i, e in p {
+            if (i = 1)
+                continue
+            q := StrSplit(e, ":")
+            a.Push([q[1] + 1, HexByte(q[2], 1), HexByte(q[2], 3), HexByte(q[2], 5)])
+        }
+        T[p[1]] := a
+    }
+    return T
+}
+
+HexByte(s, pos) {
+    static d := "0123456789abcdef"
+    return (InStr(d, SubStr(s, pos, 1)) - 1) * 16 + InStr(d, SubStr(s, pos + 1, 1)) - 1
+}
+
+; everything the bottom-right row shows. tod "Unknown" = the row is hidden right now.
+ReadHud(withLuck := false) {
+    s := HudScan()
+    h := {weather: "Unknown", tod: "Unknown", clock: "", luck: "", biome: s.biome}
+    if (!s.ok)
+        return h
+    h.weather := (s.weather = "rainy") ? "Rainy" : ((s.weather = "foggy") ? "Foggy" : "Clear")
+    if (s.tod != "") {
+        h.tod := (s.tod = "day") ? "Day" : "Night"
+        if (RegExMatch(HudText(s.todSlot), "(\d{1,2})\s*[:.;]\s*(\d{2})", c))
+            h.clock := Format("{:02}", c1 + 0) ":" c2
+    }
+    if (withLuck && RegExMatch(StrReplace(HudText(s.clover), " "), "[0-9][0-9,.]*[0-9]|[0-9]", l))
+        h.luck := "x" l
+    return h
+}
+
+; the small text under icon spot k (clock, luck)
+HudText(k) {
+    global R
+    return OcrRegion(A_ScreenWidth - (68.5 + k * 109.45 + 54) * R, A_ScreenHeight - 58 * R, 108 * R, 36 * R, 3 / R)
+}
+
+TodText(hud) {
+    if (hud.tod != "Day" && hud.tod != "Night")
+        return "Unknown"
+    return hud.tod (hud.clock != "" ? " (" hud.clock ")" : "")
+}
+
+DebugLog(text) {
+    try FileAppend, % A_Now " - " text "`n", %A_ScriptDir%\BMR.log
+}
+
+; ---------- "Test screen reading" button: writes BMR_test.txt and debug_hud.png ----------
+; writes each step straight away, so the report shows how far it got even if something fails
+ScreenTest() {
+    global R, ScreenLabel, HudInfo, BName
+    f := A_ScriptDir "\BMR_test.txt"
+    if (FileExist(f))
+        FileDelete, %f%
+    TestLine(f, "BMR screen test  " A_Now)
+    TestLine(f, "AHK " A_AhkVersion " (" (A_PtrSize * 8) "-bit)  screen " A_ScreenWidth "x" A_ScreenHeight "  DPI " A_ScreenDPI "  setting " ScreenLabel)
+    TestLine(f, "Roblox active: " (WinActive("ahk_exe RobloxPlayerBeta.exe") ? "yes" : "NO") "   icon list: " (IsObject(HudIcons()) ? "loaded" : "hud\icons.txt MISSING"))
+    step := "screenshot"
+    try {
+        x1 := A_ScreenWidth - Round(800 * R), y1 := A_ScreenHeight - Round(150 * R)
+        ok := CapturePng(x1, y1, A_ScreenWidth - x1, A_ScreenHeight - y1, A_ScriptDir "\debug_hud.png", 1)
+        TestLine(f, "debug_hud.png saved: " (ok ? "yes" : "NO"))
+        step := "bottom-right icons"
+        t0 := A_TickCount
+        s := HudScan()
+        TestLine(f, "icons: " ((HudInfo != "") ? HudInfo : "clover not found - is the bottom-right row visible?") "   (" (A_TickCount - t0) " ms)")
+        step := "HUD reading (incl. clock / luck text)"
+        h := ReadHud(true)
+        res := "Biome: " ((h.biome != "") ? BName[h.biome] : "Unknown") ", weather: " h.weather ", time: " h.tod " " h.clock ", luck: " h.luck
+        TestLine(f, res)
+        step := "banner text"
+        TestLine(f, "banner text: " RegExReplace(OcrRegion(A_ScreenWidth * 0.15, A_ScreenHeight * 0.18, A_ScreenWidth * 0.70, A_ScreenHeight * 0.50, 0.3), "\s+", " "))
+        step := "crate text"
+        cr := CrateRead(ct)
+        TestLine(f, "crate text: " RegExReplace(ct, "\s+", " ") "   -> " (cr.Length() ? CrateNames(cr) : "no rare crate"))
+        TestLine(f, "done")
+        return res
+    } catch e {
+        msg := IsObject(e) ? e.Message " (line " e.Line ", " e.What ")" : e
+        TestLine(f, "FAILED during " step ": " msg)
+        return "Test stopped during " step ": " msg
+    }
+}
+
+TestLine(f, text) {
+    FileAppend, % text "`r`n", %f%
+}
+
+; ------------------------------ SCREEN CAPTURE + WINDOWS OCR ------------------------------
+; words (optional) receives each word's box in SCREEN coordinates (ln = which text line it is on).
+; Each capture gets a fresh file name from a small set: if Windows ever keeps one file locked, only that
+; one is lost instead of every later read. Repeated failures restart the text reader and are logged.
+OcrRegion(x, y, w, h, scale := 1, contrast := false, ByRef words := "") {
+    global ocrBusy, ocrSince, OcrFile, OcrFails, OcrReads
+    static num := 0
+    words := []
+    if (ocrBusy && A_TickCount - ocrSince < 20000)     ; another read is half-way through
+        return ""
+    x := Round(x), y := Round(y), w := Round(w), h := Round(h)
+    x := (x < 0) ? 0 : x, y := (y < 0) ? 0 : y
+    w := (x + w > A_ScreenWidth) ? A_ScreenWidth - x : w
+    h := (y + h > A_ScreenHeight) ? A_ScreenHeight - y : h
+    if (w < 4 || h < 4)
+        return ""
+    ocrBusy := true, ocrSince := A_TickCount
+    t := "", good := false, why := "could not save the screen picture"
+    Loop, 3
+    {
+        num := Mod(num + 1, 16)
+        OcrFile := A_Temp "\bmr_ocr_" num ".png"
+        saved := false
+        try saved := CapturePng(x, y, w, h, OcrFile, scale, contrast)
+        if (saved)
+            break
+    }
+    if (saved) {
+        why := "text recognition failed"
+        try {
+            t := Ocr(OcrFile, wl, good)
+            if (IsObject(wl))
+                for _, wd in wl
+                    words.Push({t: wd.t, ln: wd.ln, x: x + wd.x / scale, y: y + wd.y / scale, w: wd.w / scale, h: wd.h / scale})
+        } catch e
+            why := IsObject(e) ? e.Message : e
+    }
+    ocrBusy := false
+    if (good) {
+        OcrFails := 0, OcrReads++
+    } else {
+        OcrFails++
+        if (OcrFails = 5 || Mod(OcrFails, 200) = 0)
+            DebugLog("screen text reading failed " OcrFails " times in a row (" why ") - restarting the text reader")
+        if (Mod(OcrFails, 5) = 0)
+            try Ocr("")                                ; next read starts a new reader
+    }
+    return t
+}
+
+GdipStart() {
+    static token := 0
+    if (!token) {
+        DllCall("LoadLibrary", "Str", "gdiplus", "Ptr")
+        VarSetCapacity(si, A_PtrSize = 8 ? 24 : 16, 0)
+        NumPut(1, si, 0, "UInt")
+        DllCall("gdiplus\GdiplusStartup", "UPtr*", token, "Ptr", &si, "Ptr", 0)
+    }
+    return token
+}
+
+; saves a screen area as PNG; scale > 1 enlarges it (small text reads better)
+; contrast = true turns white text black on a plain white background (see HighContrast)
+CapturePng(x, y, w, h, file, scale := 1, contrast := false) {
+    GdipStart()
+    dw := Round(w * scale), dh := Round(h * scale)
+    hdcS := ScrDC()
+    hdcM := DllCall("CreateCompatibleDC", "Ptr", hdcS, "Ptr")
+    hbm := DllCall("CreateCompatibleBitmap", "Ptr", hdcS, "Int", dw, "Int", dh, "Ptr")
+    obm := DllCall("SelectObject", "Ptr", hdcM, "Ptr", hbm, "Ptr")
+    DllCall("SetStretchBltMode", "Ptr", hdcM, "Int", 4)
+    DllCall("SetBrushOrgEx", "Ptr", hdcM, "Int", 0, "Int", 0, "Ptr", 0)
+    DllCall("StretchBlt", "Ptr", hdcM, "Int", 0, "Int", 0, "Int", dw, "Int", dh, "Ptr", hdcS, "Int", x, "Int", y, "Int", w, "Int", h, "UInt", 0x00CC0020)
+    DllCall("SelectObject", "Ptr", hdcM, "Ptr", obm)
+    pBmp := 0
+    DllCall("gdiplus\GdipCreateBitmapFromHBITMAP", "Ptr", hbm, "Ptr", 0, "Ptr*", pBmp)
+    if (pBmp && contrast) {
+        pHc := HighContrast(pBmp, dw, dh)
+        if (pHc) {
+            DllCall("gdiplus\GdipDisposeImage", "Ptr", pBmp)
+            pBmp := pHc
+        }
+    }
+    VarSetCapacity(clsid, 16, 0)
+    DllCall("ole32\CLSIDFromString", "WStr", "{557CF406-1A04-11D3-9A73-0000F81EF32E}", "Ptr", &clsid)
+    rc := pBmp ? DllCall("gdiplus\GdipSaveImageToFile", "Ptr", pBmp, "WStr", file, "Ptr", &clsid, "Ptr", 0) : -1
+    if (pBmp)
+        DllCall("gdiplus\GdipDisposeImage", "Ptr", pBmp)
+    DllCall("DeleteObject", "Ptr", hbm)
+    DllCall("DeleteDC", "Ptr", hdcM)
+    ScrFree(hdcS)
+    return (rc = 0)
+}
+
+; bright (white) pixels -> black, everything darker -> white: out = 3.8 - 4 x brightness
+HighContrast(pSrc, w, h) {
+    pDst := 0, g := 0, ia := 0
+    DllCall("gdiplus\GdipCreateBitmapFromScan0", "Int", w, "Int", h, "Int", 0, "Int", 0x26200A, "Ptr", 0, "Ptr*", pDst)
+    if (!pDst)
+        return 0
+    DllCall("gdiplus\GdipGetImageGraphicsContext", "Ptr", pDst, "Ptr*", g)
+    DllCall("gdiplus\GdipCreateImageAttributes", "Ptr*", ia)
+    ; 5 x 5 colour matrix (rows = input R, G, B, A, offset; columns = output R, G, B, A, unused)
+    VarSetCapacity(cm, 100, 0)
+    k := [-1.2, -2.36, -0.44]
+    Loop, 3
+    {
+        row := A_Index
+        Loop, 3
+            NumPut(k[row], cm, ((row - 1) * 5 + A_Index - 1) * 4, "Float")
+    }
+    NumPut(1.0, cm, (3 * 5 + 3) * 4, "Float")
+    Loop, 3
+        NumPut(3.8, cm, (4 * 5 + A_Index - 1) * 4, "Float")
+    DllCall("gdiplus\GdipSetImageAttributesColorMatrix", "Ptr", ia, "Int", 1, "Int", 1, "Ptr", &cm, "Ptr", 0, "Int", 0)
+    DllCall("gdiplus\GdipDrawImageRectRectI", "Ptr", g, "Ptr", pSrc, "Int", 0, "Int", 0, "Int", w, "Int", h, "Int", 0, "Int", 0, "Int", w, "Int", h, "Int", 2, "Ptr", ia, "Ptr", 0, "Ptr", 0)
+    DllCall("gdiplus\GdipDisposeImageAttributes", "Ptr", ia)
+    DllCall("gdiplus\GdipDeleteGraphics", "Ptr", g)
+    return pDst
+}
+
+; Windows.Media.Ocr (Windows 10/11). Returns the recognised lines, or "" if unavailable.
+; words (optional) receives every word with its box in image pixels: {t, x, y, w, h}
+; good = true when the reader really ran (an empty picture is good, just no text). file "" = start over.
+Ocr(file, ByRef words := "", ByRef good := false) {
+    static engine := 0, decStatics := 0, ready := ""
+    good := false
+    if (file = "") {
+        if (engine)
+            ObjRelease(engine)
+        if (decStatics)
+            ObjRelease(decStatics)
+        engine := 0, decStatics := 0, ready := ""
+        return ""
+    }
+    if (ready = "") {
+        ready := 0
+        engStatics := 0
+        if (WinRtFactory("Windows.Graphics.Imaging.BitmapDecoder", "{438CCB26-BCEF-4E95-BAD6-23A822E58D01}", decStatics)
+            && WinRtFactory("Windows.Media.Ocr.OcrEngine", "{5BFFA85A-3384-3540-9940-699120D428A8}", engStatics)) {
+            DllCall(NumGet(NumGet(engStatics + 0) + 10 * A_PtrSize), "Ptr", engStatics, "Ptr*", engine)  ; TryCreateFromUserProfileLanguages
+            ready := engine ? 1 : 0
+        }
+        if (engStatics)
+            ObjRelease(engStatics)
+    }
+    if (!ready)
+        return ""
+    text := ""
+    words := []
+    stream := 0, decoder := 0, fsb := 0, sbmp := 0, res := 0, lines := 0
+    try {
+        VarSetCapacity(iid, 16, 0)
+        DllCall("ole32\CLSIDFromString", "WStr", "{905A0FE1-BC53-11DF-8C49-001E4FC686DA}", "Ptr", &iid)   ; IRandomAccessStream
+        DllCall("ShCore\CreateRandomAccessStreamOnFile", "WStr", file, "UInt", 0, "Ptr", &iid, "Ptr*", stream)
+        if (stream) {
+            op := 0
+            DllCall(NumGet(NumGet(decStatics + 0) + 14 * A_PtrSize), "Ptr", decStatics, "Ptr", stream, "Ptr*", op)   ; CreateAsync
+            decoder := AwaitWinRt(op)
+            fsb := ComObjQuery(decoder, "{FE287C9A-420C-4963-87AD-691436E08383}")   ; IBitmapFrameWithSoftwareBitmap
+            op := 0
+            DllCall(NumGet(NumGet(fsb + 0) + 6 * A_PtrSize), "Ptr", fsb, "Ptr*", op)   ; GetSoftwareBitmapAsync
+            sbmp := AwaitWinRt(op)
+            op := 0
+            DllCall(NumGet(NumGet(engine + 0) + 6 * A_PtrSize), "Ptr", engine, "Ptr", sbmp, "Ptr*", op)   ; RecognizeAsync
+            res := AwaitWinRt(op)
+            DllCall(NumGet(NumGet(res + 0) + 6 * A_PtrSize), "Ptr", res, "Ptr*", lines)   ; get_Lines
+            count := 0
+            DllCall(NumGet(NumGet(lines + 0) + 7 * A_PtrSize), "Ptr", lines, "UInt*", count)   ; get_Size
+            Loop, %count%
+            {
+                li := A_Index
+                line := 0, hs := 0, len := 0
+                DllCall(NumGet(NumGet(lines + 0) + 6 * A_PtrSize), "Ptr", lines, "UInt", A_Index - 1, "Ptr*", line)   ; GetAt
+                DllCall(NumGet(NumGet(line + 0) + 7 * A_PtrSize), "Ptr", line, "Ptr*", hs)   ; get_Text
+                p := DllCall("combase\WindowsGetStringRawBuffer", "Ptr", hs, "UInt*", len, "Ptr")
+                text .= StrGet(p, len, "UTF-16") "`n"
+                DllCall("combase\WindowsDeleteString", "Ptr", hs)
+                ; the words of this line, with their positions (used to find the [1/xxx] part)
+                wv := 0, wc := 0
+                DllCall(NumGet(NumGet(line + 0) + 6 * A_PtrSize), "Ptr", line, "Ptr*", wv)   ; get_Words
+                if (wv) {
+                    DllCall(NumGet(NumGet(wv + 0) + 7 * A_PtrSize), "Ptr", wv, "UInt*", wc)   ; get_Size
+                    Loop, %wc%
+                    {
+                        wd := 0, whs := 0, wlen := 0
+                        DllCall(NumGet(NumGet(wv + 0) + 6 * A_PtrSize), "Ptr", wv, "UInt", A_Index - 1, "Ptr*", wd)   ; GetAt
+                        if (!wd)
+                            continue
+                        VarSetCapacity(rc4, 16, 0)
+                        DllCall(NumGet(NumGet(wd + 0) + 6 * A_PtrSize), "Ptr", wd, "Ptr", &rc4)   ; get_BoundingRect
+                        DllCall(NumGet(NumGet(wd + 0) + 7 * A_PtrSize), "Ptr", wd, "Ptr*", whs)   ; get_Text
+                        wp := DllCall("combase\WindowsGetStringRawBuffer", "Ptr", whs, "UInt*", wlen, "Ptr")
+                        words.Push({t: StrGet(wp, wlen, "UTF-16"), ln: li, x: NumGet(rc4, 0, "Float"), y: NumGet(rc4, 4, "Float"), w: NumGet(rc4, 8, "Float"), h: NumGet(rc4, 12, "Float")})
+                        DllCall("combase\WindowsDeleteString", "Ptr", whs)
+                        ObjRelease(wd)
+                    }
+                    ObjRelease(wv)
+                }
+                ObjRelease(line)
+            }
+            good := true
+        }
+    }
+    if (lines)
+        ObjRelease(lines)
+    if (res)
+        ObjRelease(res)
+    if (sbmp) {
+        cl := ComObjQuery(sbmp, "{30D5A829-7FA4-4026-83BB-D75BAE4EA99E}")   ; IClosable
+        if (cl) {
+            DllCall(NumGet(NumGet(cl + 0) + 6 * A_PtrSize), "Ptr", cl)
+            ObjRelease(cl)
+        }
+        ObjRelease(sbmp)
+    }
+    if (fsb)
+        ObjRelease(fsb)
+    if (decoder)
+        ObjRelease(decoder)
+    if (stream) {
+        cl := ComObjQuery(stream, "{30D5A829-7FA4-4026-83BB-D75BAE4EA99E}")
+        if (cl) {
+            DllCall(NumGet(NumGet(cl + 0) + 6 * A_PtrSize), "Ptr", cl)
+            ObjRelease(cl)
+        }
+        ObjRelease(stream)
+    }
+    return text
+}
+
+WinRtFactory(cls, iid, ByRef out) {
+    hs := 0
+    DllCall("combase\WindowsCreateString", "WStr", cls, "UInt", StrLen(cls), "Ptr*", hs)
+    VarSetCapacity(g, 16, 0)
+    DllCall("ole32\CLSIDFromString", "WStr", iid, "Ptr", &g)
+    out := 0
+    rc := DllCall("combase\RoGetActivationFactory", "Ptr", hs, "Ptr", &g, "Ptr*", out, "UInt")
+    DllCall("combase\WindowsDeleteString", "Ptr", hs)
+    return (rc = 0 && out)
+}
+
+; waits for a WinRT async operation and returns its result (throws if it failed)
+AwaitWinRt(op) {
+    if (!op)
+        throw "no operation"
+    info := ComObjQuery(op, "{00000036-0000-0000-C000-000000000046}")   ; IAsyncInfo
+    status := 0
+    start := A_TickCount
+    Loop
+    {
+        DllCall(NumGet(NumGet(info + 0) + 7 * A_PtrSize), "Ptr", info, "UInt*", status)   ; get_Status
+        if (status != 0 || A_TickCount - start > 5000)
+            break
+        Sleep, 10
+    }
+    ObjRelease(info)
+    if (status != 1) {
+        ObjRelease(op)
+        throw "async failed"
+    }
+    out := 0
+    DllCall(NumGet(NumGet(op + 0) + 8 * A_PtrSize), "Ptr", op, "Ptr*", out)   ; GetResults
+    ObjRelease(op)
+    return out
+}
+
+; ------------------------------ WINDOW HTML / CSS / JS ------------------------------
+; Written for the IE11 engine: plain ES5 JavaScript, no CSS variables.
+; Effects level: body class fx2 (Max), fx1 (Balanced), fx0 (Low)
+BuildHtml() {
+    h := ""
+part =
+(LTrim Join`n %
+<!DOCTYPE html>
+<html><head>
+<meta http-equiv="X-UA-Compatible" content="IE=edge">
+<meta charset="utf-8">
+<style>
+html,body{margin:0;padding:0;border:0;overflow:hidden;background:#0a0c1c;}
+body{font-family:Bahnschrift,"Segoe UI",Arial,sans-serif;font-size:14px;color:#eef1ff;cursor:default;-ms-user-select:none;user-select:none;}
+*{box-sizing:border-box;}
+svg{pointer-events:none;overflow:visible;}
+#panel{position:relative;width:880px;height:572px;overflow:hidden;background:#0a0c1c;}
+.glow{position:absolute;left:0;top:0;width:880px;height:572px;background:radial-gradient(circle at 90px 40px,rgba(86,98,255,.30) 0%,rgba(86,98,255,0) 300px),radial-gradient(circle at 820px 560px,rgba(86,98,255,.16) 0%,rgba(86,98,255,0) 340px);}
+.cv,.edge{position:absolute;left:0;top:0;pointer-events:none;}
+.edge{z-index:9;}
+.edge .ln{fill:none;stroke-width:2;}
+.edge .a{stroke:#7f8dff;}
+body.st-running .edge .a{stroke:#4ff0a8;}
+body.st-paused .edge .a{stroke:#ffc04d;}
+.logo{position:absolute;left:20px;top:8px;width:66px;height:66px;}
+.logo img{position:absolute;}
+.logo .vx{left:0;top:0;width:66px;height:66px;border-radius:50%;animation:spin 14s linear infinite;}
+.logo .cb{left:10px;top:10px;width:46px;height:46px;animation:turn 9s cubic-bezier(.7,0,.2,1) infinite;}
+.logo .halo{position:absolute;left:-3px;top:-3px;width:72px;height:72px;border-radius:50%;border:2px solid rgba(127,141,255,.55);}
+body.st-running .logo .vx{animation-duration:3.2s;}
+body.st-running .logo .cb{animation-duration:4.5s;}
+body.st-running .logo .halo{border-color:#4ff0a8;animation:halo 1.8s ease-out infinite;}
+body.st-paused .logo .halo{border-color:#ffc04d;}
+body.st-paused .logo img{animation-play-state:paused !important;}
+@keyframes spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
+@keyframes turn{0%,22%{transform:rotate(0deg)}33%,55%{transform:rotate(120deg)}66%,88%{transform:rotate(240deg)}100%{transform:rotate(360deg)}}
+@keyframes halo{0%{transform:scale(1);opacity:1}100%{transform:scale(1.28);opacity:0}}
+.name{position:absolute;left:101px;top:17px;font-size:44px;line-height:48px;font-weight:700;}
+.ptitle{position:absolute;left:214px;top:39px;font-size:20px;line-height:28px;font-weight:600;color:#c9d0ff;}
+.hr{position:absolute;right:16px;top:36px;display:flex;align-items:center;}
+.chip{height:28px;line-height:28px;padding:0 13px 0 11px;margin-right:10px;border-radius:3px;font-size:13px;font-weight:600;background:#1a1f42;}
+.chip.s-stopped{color:#ff8494;}
+.chip.s-running{color:#4ff0a8;background:#12352f;}
+.chip.s-paused{color:#ffc04d;background:#3a2d17;}
+.dot{display:inline-block;width:8px;height:8px;margin:0 8px 1px 0;vertical-align:middle;transform:rotate(45deg);background:#ff6b7f;}
+.s-running .dot{background:#4ff0a8;animation:blink 1.2s ease-in-out infinite;}
+.s-paused .dot{background:#ffc04d;}
+@keyframes blink{0%,100%{opacity:1}50%{opacity:.25}}
+.wb{display:inline-block;width:34px;height:28px;margin-left:4px;border-radius:3px;cursor:pointer;color:#a3abd6;transition:background .15s,color .15s;}
+.wb svg{display:block;margin:7px 10px;}
+.wb:hover{background:#262c5c;color:#fff;}
+.wb.x:hover{background:#e0364c;color:#fff;}
+.nav{position:absolute;left:0;top:92px;width:178px;}
+.tab{position:relative;overflow:hidden;height:36px;line-height:36px;padding-left:54px;margin:0 0 3px 14px;width:152px;font-size:15.5px;color:#a3abd6;cursor:pointer;transition:color .15s;}
+.tab svg{position:absolute;left:19px;top:8px;}
+.tab:hover{color:#fff;background:linear-gradient(-45deg,transparent 0,transparent 11px,#181d40 11.7px);}
+.tab.on{color:#0a0c1c;font-weight:700;background:linear-gradient(-45deg,transparent 0,transparent 11px,#ffffff 11.7px);}
+.page{display:none;position:absolute;left:196px;top:86px;width:664px;height:396px;}
+.page.on{display:block;}
+.pn{position:absolute;padding:16px 18px;background:linear-gradient(225deg,transparent 0,transparent 15px,#141834 15.7px);}
+.h{font-size:16px;line-height:20px;font-weight:600;color:#fff;margin-bottom:10px;}
+.small{color:#a3abd6;font-size:12.5px;line-height:17px;margin-top:8px;}
+.code{font-family:Consolas,monospace;color:#c9d0ff;background:#0a0c1c;padding:1px 7px;border-radius:3px;}
+.dock{position:absolute;left:0;top:492px;width:880px;height:80px;background:#111531;}
+.btn{position:absolute;overflow:hidden;height:46px;line-height:46px;text-align:center;font-size:16px;font-weight:600;cursor:pointer;color:#eef1ff;background:linear-gradient(135deg,transparent 0,transparent 10px,#2a3166 10.7px);transition:color .15s;}
+.btn:hover{background:linear-gradient(135deg,transparent 0,transparent 10px,#3b4590 10.7px);}
+.btn:active{transform:translateY(1px);}
+.btn .ic{display:inline-block;vertical-align:-1px;margin-right:9px;}
+.btn .k{margin-left:12px;}
+.k{display:inline-block;padding:0 6px;height:18px;line-height:18px;border-radius:3px;background:rgba(10,12,28,.42);color:inherit;font-size:12px;font-weight:600;vertical-align:1px;}
+.k.hit{background:#7f8dff;color:#fff;}
+.btn.go{color:#0a0c1c;font-weight:700;background:linear-gradient(135deg,transparent 0,transparent 10px,#ffffff 10.7px);}
+.btn.go .k{background:rgba(10,12,28,.13);}
+.btn.go:hover{background:linear-gradient(135deg,transparent 0,transparent 10px,#4ff0a8 10.7px);}
+.btn.pa:hover{color:#251800;background:linear-gradient(135deg,transparent 0,transparent 10px,#ffc04d 10.7px);}
+.btn.sp:hover{color:#fff;background:linear-gradient(135deg,transparent 0,transparent 10px,#e0364c 10.7px);}
+.btn.off,.btn.off:hover,.btn.off:active{color:#5d659a;background:linear-gradient(135deg,transparent 0,transparent 10px,#191e40 10.7px);transform:none;cursor:default;}
+.btn.in{position:relative;display:block;width:100%;height:38px;line-height:38px;font-size:14px;}
+.btn.busy,.btn.busy:hover{color:#0a0c1c;background:linear-gradient(135deg,transparent 0,transparent 10px,#9aa6ff 10.7px);}
+.dockr{position:absolute;right:46px;top:16px;text-align:right;}
+.dockr .big{font-size:29px;line-height:30px;font-weight:600;}
+.dockr .small{margin:2px 0 0;}
+.hero{left:0;top:0;width:410px;height:216px;overflow:hidden;}
+.hero .vx{position:absolute;left:8px;top:8px;width:200px;height:200px;border-radius:50%;opacity:.85;}
+body.fx2 .hero .vx,body.fx1 .hero .vx{animation:spin 26s linear infinite;}
+.hero .art{position:absolute;left:43px;top:43px;width:130px;height:130px;}
+body.fx2 .hero .art{animation:bob 4s ease-in-out infinite;}
+@keyframes bob{0%,100%{transform:translateY(-4px)}50%{transform:translateY(5px)}}
+.hero .tx{position:absolute;left:226px;top:62px;width:176px;}
+.hero .cbn{font-size:30px;line-height:36px;font-weight:700;}
+.hero .cbn.wait{font-size:21px;line-height:26px;}
+.hero .cbt{font-size:15px;color:#c9d0ff;margin-top:4px;height:20px;}
+.tile{width:115px;height:102px;padding:15px 14px;}
+.num{font-size:32px;line-height:36px;font-weight:700;}
+.tl{font-size:13px;line-height:16px;color:#a3abd6;margin-top:6px;}
+.feed div{height:23px;line-height:23px;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#d5daf8;}
+.feed i{font-style:normal;color:#8790c2;display:inline-block;width:66px;}
+.feed .bad{color:#ff8494;}
+.feed .none{color:#a3abd6;}
+.row{display:flex;align-items:center;justify-content:space-between;height:37px;font-size:14px;color:#d5daf8;}
+.row.master{height:40px;margin-bottom:3px;font-size:16px;font-weight:600;color:#fff;border-bottom:1px solid #2a3166;}
+.sw{position:relative;width:46px;height:22px;border-radius:3px;background:#2a3166;cursor:pointer;transition:background .2s,opacity .2s;}
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
+.sw .kn{position:absolute;top:3px;left:3px;width:18px;height:16px;border-radius:2px;background:#8790c2;transition:left .2s ease,background .2s;}
+.sw:hover{background:#3b4590;}
+.sw.on{background:#7f8dff;}
+.sw.on .kn{left:25px;background:#fff;}
+.sw.dim{opacity:.35;}
+.bchips{display:flex;justify-content:space-between;transition:opacity .25s;}
+.bchips.dim{opacity:.4;}
+.bchip{position:relative;overflow:hidden;width:84px;height:92px;text-align:center;cursor:pointer;border:2px solid #2a3166;border-radius:4px;font-size:12.5px;color:#a3abd6;transition:border-color .15s,color .15s,background .15s;}
+.bchip img{display:block;width:54px;height:54px;margin:6px auto 3px;opacity:.35;transition:opacity .15s;}
+.bchip:hover{border-color:#5a66c4;}
+.bchip.on{color:#fff;background:#1d2350;}
+.bchip.on img{opacity:1;}
+.inp{display:block;width:100%;height:40px;border:2px solid #2f3772;border-radius:3px;background:#0a0c1c;color:#fff;padding:0 11px;font-family:Bahnschrift,"Segoe UI",Arial,sans-serif;font-size:14px;outline:none;-ms-user-select:text;user-select:text;transition:border-color .15s;}
+.inp:hover{border-color:#4d59b0;}
+.inp:focus{border-color:#9aa6ff;}
+.inp:-ms-input-placeholder{color:#8790c2;}
+.inp::placeholder{color:#8790c2;}
+.inp::-ms-clear{display:none;}
+.fl{font-size:13px;color:#c9d0ff;margin:0 0 6px;}
+.line{display:flex;align-items:center;}
+.seg{position:relative;overflow:hidden;flex:1 1 auto;width:60px;height:40px;line-height:40px;text-align:center;border-radius:3px;margin-left:6px;background:#1f2550;color:#a3abd6;font-weight:600;cursor:pointer;transition:background .15s,color .15s;}
+.seg.first{margin-left:0;}
+.seg:hover{background:#2a3166;color:#fff;}
+.seg.on,.seg.on:hover{background:#7f8dff;color:#0a0c1c;}
+.res{font-size:13px;font-weight:600;line-height:18px;margin-top:9px;height:18px;overflow:hidden;}
+.hs{display:inline-block;width:8px;height:8px;transform:rotate(45deg);background:#5d659a;margin-right:9px;}
+.hs.ok{background:#4ff0a8;}
+.hs.bad{background:#ff6b7f;}
+.bstat{position:absolute;top:0;width:88px;height:242px;padding-top:12px;text-align:center;background:linear-gradient(225deg,transparent 0,transparent 10px,#141834 10.7px);}
+.bstat img{display:block;width:74px;height:74px;margin:8px auto 12px;}
+.bstat .n{font-size:14.5px;font-weight:700;height:20px;line-height:20px;}
+.bstat .c{font-size:27px;font-weight:700;line-height:40px;}
+.bar{position:absolute;left:12px;right:12px;bottom:14px;height:5px;background:#2a3166;}
+.bar b{display:block;height:5px;width:0;}
+.card{height:156px;width:212px;text-align:center;padding-top:26px;}
+.cn{font-size:23px;line-height:30px;font-weight:700;}
+.role{font-size:14px;color:#a3abd6;margin:4px 0 16px;}
+.copy{position:relative;overflow:hidden;display:inline-block;padding:7px 14px;border-radius:3px;background:#2a3166;font-weight:600;font-size:14px;cursor:pointer;transition:background .15s;}
+.copy:hover{background:#5865f2;}
+.toast{position:absolute;right:226px;top:32px;max-width:355px;padding:0 14px;height:28px;line-height:28px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-radius:3px;background:#7f8dff;color:#0a0c1c;font-weight:600;font-size:13px;opacity:0;visibility:hidden;z-index:8;transition:opacity .2s,top .2s;}
+.toast.show{opacity:1;visibility:visible;top:36px;}
+.toast.bad{background:#ff6b7f;}
+.rip{position:absolute;width:12px;height:12px;margin:-6px 0 0 -6px;border-radius:50%;background:rgba(160,172,255,.55);pointer-events:none;animation:rip .55s ease-out forwards;}
+@keyframes rip{0%{transform:scale(1);opacity:.9}100%{transform:scale(24);opacity:0}}
+.plus{position:absolute;z-index:7;font-weight:700;font-size:18px;color:#4ff0a8;pointer-events:none;animation:plus 1s ease-out forwards;}
+@keyframes plus{0%{opacity:0;transform:translateY(6px)}20%{opacity:1;transform:translateY(0)}100%{opacity:0;transform:translateY(-30px)}}
+@keyframes kArctic{0%,100%{color:#c1effe}50%{color:#55d3fa}}
+@keyframes kOverworld{0%,100%{color:#7de676}50%{color:#35b52c}}
+@keyframes kVoid{0%,100%{color:#a678e0}50%{color:#8f3dff}}
+@keyframes kHell{0%,100%{color:#d63a1e}50%{color:#ff7a1a}}
+@keyframes kHeaven{0%,100%{color:#fff941}50%{color:#fffedb}}
+@keyframes kGlitch{0%,100%{color:#ffd4fc}33%{color:#a0ddfa}66%{color:#c2e1fc}}
+@keyframes kGolden{0%,100%{color:#ffe680}25%{color:#d4a017}50%{color:#fff6c2}75%{color:#b8860b}}
+@keyframes kChicken{0%,100%{color:#ffffff}33%{color:#ffd27a}66%{color:#ff9f45}}
+@keyframes kMelon{0%,100%{color:#b8f5a0}33%{color:#ff8fa3}66%{color:#5ed36b}}
+@keyframes kClaude{0%,100%{color:#d97757}50%{color:#f2c4a8}}
+body.fx0 *{animation:none !important;transition:none !important;}
+body.idle *{animation-play-state:paused !important;}
+body.idle.fx1 .logo img,body.idle.fx2 .logo img{animation-play-state:running !important;}
+body.st-paused .logo img,body.idle.st-paused .logo img{animation-play-state:paused !important;}
+.cchips,#wping{display:flex;justify-content:space-between;transition:opacity .25s;}
+.cchips.dim,#wping.dim{opacity:.45;}
+.cchip{position:relative;width:98px;height:68px;text-align:center;cursor:pointer;border:2px solid #2a3166;border-radius:4px;font-size:12.5px;line-height:16px;color:#a3abd6;transition:border-color .15s,color .15s,background .15s;}
+.cchip svg{display:block;margin:7px auto 3px;opacity:.4;transition:opacity .15s;}
+.cchip:hover,.wchip:hover{border-color:#5a66c4;}
+.cchip.on,.wchip.on{color:#fff;background:#1d2350;}
+.cchip.on svg{opacity:1;}
+.wchip{width:119px;height:40px;line-height:36px;text-align:center;cursor:pointer;border:2px solid #2a3166;border-radius:4px;font-weight:600;color:#a3abd6;transition:border-color .15s,background .15s;}
+.small.warn{color:#ffc04d;}
+.shopst{flex:1 1 auto;text-align:right;margin-right:16px;font-size:13.5px;color:#a3abd6;}
+.shopst.go{color:#4ff0a8;}
+.shopst.off{color:#ffc04d;}
+#clA{transition:opacity .25s;}
+#clA.dim{opacity:.4;}
+.inp.ask{border-color:#ffc04d;}
+.how{position:relative;padding-left:26px;margin-bottom:8px;font-size:13px;line-height:17px;color:#c3c9ec;}
+.how b{position:absolute;left:0;top:0;color:#7f8cff;font-weight:700;}
+.how0{font-size:13px;line-height:18px;color:#c3c9ec;margin-bottom:10px;}
+.how0.warn{color:#ffc04d;}
+.small.one{height:17px;overflow:hidden;}
+.wrow{height:31px;font-size:14px;}
+.wrow.dim{opacity:.4;}
+#wline{margin-top:6px;}
+#wline.warn{color:#ffc04d;}
+</style></head>
+<body scroll="no" class="fx1 st-stopped idle">
+<div id="panel">
+<div class="glow"></div>
+<canvas class="cv" id="cv" width="10" height="10"></canvas>
+<div class="logo" id="logo"><div class="halo"></div><img class="vx" data-img="vortex" alt=""><img class="cb" data-img="cube" alt=""></div>
+<div class="name">BMR</div>
+<div class="ptitle" id="ptitle">Home</div>
+<div class="hr"><span class="chip s-stopped" id="hst"><i class="dot"></i><span id="hstt">Stopped</span></span><span class="wb" data-click="1" onclick="winMin()"><svg width="14" height="14" focusable="false"><path d="M1 11h12" stroke="currentColor" stroke-width="2"/></svg></span><span class="wb x" data-click="1" onclick="winClose()"><svg width="14" height="14" focusable="false"><path d="M2 2l10 10M12 2L2 12" stroke="currentColor" stroke-width="2"/></svg></span></div>
+<div class="nav">
+<div class="tab" id="t1" data-click="1" onclick="tab(1)"><svg width="20" height="20" viewBox="0 0 20 20" focusable="false" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 1.5L18 6v8l-8 4.5L2 14V6z"/><path d="M2 6l8 4.5L18 6M10 10.5v8"/></svg>Home</div>
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
+<div class="tab" id="t2" data-click="1" onclick="tab(2)"><svg width="20" height="20" viewBox="0 0 20 20" focusable="false" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 14V9a6 6 0 0 1 12 0v5l1.5 1.5h-15z"/><path d="M8 18.5h4"/></svg>Alerts</div>
+<div class="tab" id="t3" data-click="1" onclick="tab(3)"><svg width="20" height="20" viewBox="0 0 20 20" focusable="false" fill="none" stroke="currentColor" stroke-width="2"><path d="M2.500 4h15v13h-15z"/><path d="M2.500 8h15M2.500 13h15M7 8v5M13 8v5"/></svg>Crates</div>
+<div class="tab" id="t4" data-click="1" onclick="tab(4)"><svg width="20" height="20" viewBox="0 0 20 20" focusable="false" fill="none" stroke="currentColor" stroke-width="2"><path d="M16.500 7.500A7 7 0 1 0 17 11"/><path d="M17 3v5h-5"/></svg>Rejoin</div>
+<div class="tab" id="t5" data-click="1" onclick="tab(5)"><svg width="20" height="20" viewBox="0 0 20 20" focusable="false" fill="none" stroke="currentColor" stroke-width="2"><path d="M2.500 5h10v10h-10zM12.500 9l5-3v8l-5-3"/></svg>Clips</div>
+<div class="tab" id="t6" data-click="1" onclick="tab(6)"><svg width="20" height="20" viewBox="0 0 20 20" focusable="false" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 3.5h16v11h-9L4.500 18v-3.500H2z"/></svg>Webhook</div>
+<div class="tab" id="t7" data-click="1" onclick="tab(7)"><svg width="20" height="20" viewBox="0 0 20 20" focusable="false" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="6.500"/><path d="M10 1v5M10 14v5M1 10h5M14 10h5"/></svg>Tests</div>
+<div class="tab" id="t8" data-click="1" onclick="tab(8)"><svg width="20" height="20" viewBox="0 0 20 20" focusable="false" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 18.500v-7M10 18.500v-16M17 18.500v-11"/></svg>Stats</div>
+<div class="tab" id="t9" data-click="1" onclick="tab(9)"><svg width="20" height="20" viewBox="0 0 20 20" focusable="false" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 5.500h9M15 5.500h3M2 14.500h3M9 14.500h9"/><path d="M11 3h4v5h-4zM5 12h4v5H5z"/></svg>Setup</div>
+<div class="tab" id="t10" data-click="1" onclick="tab(10)"><svg width="20" height="20" viewBox="0 0 20 20" focusable="false" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="6" r="4"/><path d="M2.500 18.500c.8-4 3.500-6 7.500-6s6.700 2 7.500 6"/></svg>Credits</div>
+</div>
+<div class="page" id="p1">
+<div class="pn hero">
+<img class="vx" data-img="vortex" alt="">
+<img class="art" id="cbi" data-img="cube" alt="">
+<div class="tx"><div class="tl" style="margin:0 0 2px">Current biome</div><div class="cbn wait" id="cb">Waiting for a change</div><div class="cbt" id="cbt"></div></div>
+</div>
+<div class="pn tile" style="left:422px;top:0px;width:115px"><div class="num " id="cy">0</div><div class="tl">Cycles</div></div>
+<div class="pn tile" style="left:549px;top:0px;width:115px"><div class="num " id="sb">0</div><div class="tl">Biome changes</div></div>
+<div class="pn tile" style="left:422px;top:114px;width:115px"><div class="num " id="sr">0</div><div class="tl">Rare finds</div></div>
+<div class="pn tile" style="left:549px;top:114px;width:115px"><div class="num " id="sc">0</div><div class="tl">Rare crates</div></div>
+<div class="pn " style="left:0px;top:228px;width:410px;height:168px">
+<div class="h">Activity this session</div>
+<div class="feed" id="feed"></div>
+</div>
+<div class="pn " style="left:422px;top:228px;width:242px;height:168px">
+<div class="row wrow" id="rswcol"><span>Collect blocks</span><div class="sw" id="swcol" data-click="1" onclick="watchFlip(\'collect\')"><span class="kn"></span></div></div>
+<div class="row wrow" id="rswtrip"><span>Crate shop trips</span><div class="sw" id="swtrip" data-click="1" onclick="tripFlip()"><span class="kn"></span></div></div>
+<div class="row wrow" id="rswstay"><span>Stay connected</span><div class="sw" id="swstay" data-click="1" onclick="watchFlip(\'stay\')"><span class="kn"></span></div></div>
+<div class="small" id="wline"></div>
+</div>
+</div>
+<div class="page" id="p2">
+<div class="pn " style="left:0px;top:0px;width:326px;height:222px">
+<div id="pingRows"></div>
+</div>
+<div class="pn " style="left:338px;top:0px;width:326px;height:222px">
+<div id="msgRows"></div>
+</div>
+<div class="pn " style="left:0px;top:234px;width:664px;height:162px">
+<div class="copy" id="bRst" data-click="1" onclick="resetDetect()" style="position:absolute;right:30px;top:10px;padding:5px 12px;font-size:13px">Reset biome tracking</div><div class="h">Biomes that ping you</div>
+<div class="bchips" id="bchips"></div>
+</div>
+</div>
+<div class="page" id="p3">
+<div class="pn " style="left:0px;top:0px;width:664px;height:64px">
+<div class="row" style="height:32px"><span class="h" style="margin:0">Buy crates automatically</span><span class="shopst" id="shopst"></span><div class="sw" id="swauto" data-click="1" onclick="shopFlip('auto')"><span class="kn"></span></div></div>
+</div>
+<div class="pn " style="left:0px;top:76px;width:664px;height:160px">
+<div class="h">Crates to buy</div>
+<div class="cchips" id="cbuy"></div>
+<div class="small">At every restock (XX:X0): checks all crates, buys these with gems, then claims workers.</div>
+</div>
+<div class="pn " style="left:0px;top:248px;width:664px;height:148px">
+<div class="row" style="height:24px;margin-bottom:12px"><span class="h" style="margin:0">Send every new worker to Discord, with a picture</span><div class="sw" id="swwmsg" data-click="1" onclick="shopFlip('msg')"><span class="kn"></span></div></div>
+<div class="fl">Ping me when the worker is</div>
+<div class="line" id="wping"></div>
+</div>
+</div>
+<div class="page" id="p4">
+<div class="pn " style="left:0px;top:0px;width:664px;height:64px">
+<div class="row" style="height:32px"><span class="h" style="margin:0">Rejoin when Roblox closes or disconnects</span><div class="sw" id="swrj" data-click="1" onclick="rejFlip('on')"><span class="kn"></span></div></div>
+</div>
+<div class="pn " style="left:0px;top:76px;width:664px;height:176px">
+<div class="h">Server link</div>
+<input class="inp" id="rjlink" type="text" placeholder="https://www.roblox.com/share?code=...&amp;type=Server" oninput="rejChanged()" onkeyup="rejChanged()" onpaste="later(rejChanged)" oncut="later(rejChanged)">
+<div class="small" id="rjtxt"></div>
+<div class="btn in" id="bJoin" data-click="1" onclick="joinTest()" style="margin-top:12px;width:200px">Join now to test</div>
+</div>
+<div class="pn " style="left:0px;top:264px;width:664px;height:132px">
+<div class="row" style="height:26px;margin-bottom:8px"><span class="h" style="margin:0">Ping me when it disconnects</span><div class="sw" id="swrjp" data-click="1" onclick="rejFlip('ping')"><span class="kn"></span></div></div>
+<div class="small" style="margin:0">BMR stops all clicks at once, sends a Discord message with the reason, joins your server, waits until the game has loaded and carries on.</div>
+<div class="small" style="margin-top:8px">It does not rejoin when you play on another device, because that would throw you out there.</div>
+</div>
+</div>
+<div class="page" id="p5">
+<div class="pn " style="left:0px;top:0px;width:664px;height:112px">
+<div class="h">Clip my rare finds with</div>
+<div class="line"><div class="seg first" id="cl_off" data-click="1" onclick="clipApp('off')">Off</div><div class="seg" id="cl_medal" data-click="1" onclick="clipApp('medal')">Medal</div><div class="seg" id="cl_obs" data-click="1" onclick="clipApp('obs')">OBS</div></div>
+<div class="small one" id="cltxt"></div>
+</div>
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
+<div class="pn " style="left:0px;top:124px;width:326px;height:272px">
+<div class="h">Clip hotkey</div>
+<div class="line"><input class="inp" id="clkey" type="text" placeholder="F8" style="width:150px" onchange="clipKey()" onblur="clipKey()"><div class="seg" id="bClKey" data-click="1" onclick="clipAct('ClipKey','Press your clip hotkey now')" style="margin-left:8px">Press it</div></div>
+<div class="h" style="margin-top:16px">Clips folder</div>
+<div class="line"><input class="inp" id="cldir" type="text" placeholder="Not found" style="width:200px" onchange="clipDir()" onblur="clipDir()"><div class="seg" id="bClDir" data-click="1" onclick="clipAct('ClipBrowse','')" style="margin-left:8px">Browse</div></div>
+<div class="btn in" id="bClTest" data-click="1" onclick="clipTest()" style="margin-top:18px">Test clip</div>
+</div>
+<div class="pn " style="left:338px;top:124px;width:326px;height:272px">
+<div class="h" id="clh">How to set it up</div>
+<div id="clhow"></div>
+</div>
+</div>
+<div class="page" id="p6">
+<div class="pn " style="left:0px;top:0px;width:664px;height:132px">
+<div class="h">Discord webhook</div>
+<input class="inp" id="url" type="text" placeholder="https://discord.com/api/webhooks/..." oninput="hookChanged()" onkeyup="hookChanged()" onpaste="later(hookChanged)" oncut="later(hookChanged)">
+<div class="small" id="hookst"><i class="hs"></i>Last message: none sent yet</div>
+</div>
+<div class="pn " style="left:0px;top:144px;width:326px;height:252px">
+<div class="h">Who to mention</div>
+<div class="line" style="margin-bottom:10px"><div class="seg first" id="mU" data-click="1" onclick="setM('User',1)">User</div><div class="seg" id="mR" data-click="1" onclick="setM('Role',1)">Role</div></div>
+<input class="inp" id="mid" type="text" placeholder="User or role ID" oninput="hookChanged()" onkeyup="hookChanged()" onpaste="later(hookChanged)" oncut="later(hookChanged)">
+<div class="small">Preview: <span class="code" id="prev">none</span></div>
+<div class="btn in" id="bTest" data-click="1" onclick="test()" style="margin-top:14px">Send test message</div>
+</div>
+<div class="pn " style="left:338px;top:144px;width:326px;height:252px">
+<div class="h">Rare finds</div>
+<div class="fl">Your Roblox display name</div>
+<input class="inp" id="pname" type="text" placeholder="Display name" oninput="nameChanged()" onkeyup="nameChanged()" onpaste="later(nameChanged)" oncut="later(nameChanged)">
+<div class="fl" style="margin-top:14px">Detect Minimum (1 in ...)</div>
+<input class="inp" id="dmin" type="text" placeholder="Send every rare find" onchange="setDmin()" onkeyup="later(setDminLater)" onpaste="later(setDminLater)" onblur="setDmin(true)">
+<div class="small">Finds more common than this are not sent. You can type 10m or 2.5b.</div>
+</div>
+</div>
+<div class="page" id="p7">
+<div class="pn " style="left:0px;top:0px;width:326px;height:128px">
+<div class="h" style="margin-bottom:4px">Screen reading</div>
+<div class="small" style="margin:0 0 9px;height:34px">Reads biome, weather, time and luck. For tabbed out, open another window over Roblox within 5 seconds.</div>
+<div class="line"><div class="seg first" id="bScr" data-click="1" onclick="screenTest()"><span id="bScr_t">Normal</span></div><div class="seg" id="bBack" data-click="1" onclick="backTest()">Tabbed out</div></div>
+</div>
+<div class="pn " style="left:338px;top:0px;width:326px;height:128px">
+<div class="h" style="margin-bottom:4px">Rare block replay</div>
+<div class="small" style="margin:0 0 9px;height:34px">Play a video of a rare find fullscreen. Reads the screen for 60 seconds.</div>
+<div class="btn in" id="bWatchR" data-click="1" onclick="rareWatch()"><span id="bWatchR_t">Start replay test <span class="k">F4</span></span></div>
+</div>
+<div class="pn " style="left:0px;top:138px;width:326px;height:128px">
+<div class="h" style="margin-bottom:4px">Crate detection</div>
+<div class="small" style="margin:0 0 9px;height:34px">Show a crate message, in-game or as a picture. Reads the screen for 60 seconds.</div>
+<div class="btn in" id="bWatchC" data-click="1" onclick="crateWatch()"><span id="bWatchC_t">Start crate test</span></div>
+</div>
+<div class="pn " style="left:338px;top:138px;width:326px;height:128px">
+<div class="h" style="margin-bottom:4px">Crate shop</div>
+<div class="small" style="margin:0 0 9px;height:34px">Walk there from your spawn, or read all six crates in the open menu. These never buy.</div>
+<div class="line"><div class="seg first" id="bWalk" data-click="1" onclick="walkTest()">Walk to shop</div><div class="seg" id="bShop" data-click="1" onclick="shopTest()">Check open shop</div></div>
+</div>
+<div class="pn " style="left:0px;top:276px;width:326px;height:120px">
+<div class="h">Sample messages</div>
+<div class="line"><div class="seg first" id="bTestR" data-click="1" onclick="testRare()">Rare find</div><div class="seg" id="bTestC" data-click="1" onclick="testCrate()">Rare crate</div><div class="seg" id="bTestW" data-click="1" onclick="testWorker()">Worker</div></div>
+<div class="res" id="res"></div>
+</div>
+<div class="pn " style="left:338px;top:276px;width:326px;height:120px">
+<div class="h">Latest result</div>
+<div class="small" id="sttxt" style="margin:0;height:68px;overflow:hidden">Nothing tested yet. Reports are saved next to BMR.ahk.</div>
+</div>
+</div>
+<div class="page" id="p8">
+<div class="pn tile" style="left:0px;top:0px;width:188px"><div class="num " id="lr">0</div><div class="tl">Total runtime</div></div>
+<div class="pn tile" style="left:200px;top:0px;width:107px"><div class="num cnt" id="lc">0</div><div class="tl">Cycles</div></div>
+<div class="pn tile" style="left:319px;top:0px;width:107px"><div class="num cnt" id="lrb">0</div><div class="tl">Rare blocks</div></div>
+<div class="pn tile" style="left:438px;top:0px;width:107px"><div class="num cnt" id="lk">0</div><div class="tl">Rare crates</div></div>
+<div class="pn tile" style="left:557px;top:0px;width:107px"><div class="num cnt" id="lbo">0</div><div class="tl">Crates bought</div></div>
+<div class="h" style="position:absolute;left:0;top:124px">Biomes found: <span class="cnt" id="btot">0</span></div>
+<div style="position:absolute;left:0;top:154px;width:664px">
+<div class="bstat" style="left:0px"><img data-img="arctic" alt=""><div class="n" data-k="kArctic" data-t="Arctic"></div><div class="c cnt" id="bc_arctic">0</div><div class="bar"><b id="bb_arctic" style="background:#7dd3fc"></b></div></div>
+<div class="bstat" style="left:96px"><img data-img="overworld" alt=""><div class="n" data-k="kOverworld" data-t="Overworld"></div><div class="c cnt" id="bc_overworld">0</div><div class="bar"><b id="bb_overworld" style="background:#4ccf43"></b></div></div>
+<div class="bstat" style="left:192px"><img data-img="void" alt=""><div class="n" data-k="kVoid" data-t="Void"></div><div class="c cnt" id="bc_void">0</div><div class="bar"><b id="bb_void" style="background:#a678ff"></b></div></div>
+<div class="bstat" style="left:288px"><img data-img="hell" alt=""><div class="n" data-k="kHell" data-t="Hell"></div><div class="c cnt" id="bc_hell">0</div><div class="bar"><b id="bb_hell" style="background:#ff7a1a"></b></div></div>
+<div class="bstat" style="left:384px"><img data-img="heaven" alt=""><div class="n" data-k="kHeaven" data-t="Heaven"></div><div class="c cnt" id="bc_heaven">0</div><div class="bar"><b id="bb_heaven" style="background:#fff7a8"></b></div></div>
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
+<div class="bstat" style="left:480px"><img data-img="glitch" alt=""><div class="n" data-k="kGlitch" data-t="Glitch"></div><div class="c cnt" id="bc_glitch">0</div><div class="bar"><b id="bb_glitch" style="background:#8fe9ff"></b></div></div>
+<div class="bstat" style="left:576px"><img data-img="golden" alt=""><div class="n" data-k="kGolden" data-t="Golden"></div><div class="c cnt" id="bc_golden">0</div><div class="bar"><b id="bb_golden" style="background:#ffd700"></b></div></div>
+</div>
+</div>
+<div class="page" id="p9">
+<div class="pn " style="left:0px;top:0px;width:326px;height:240px">
+<div class="h">Collection</div>
+<div class="line"><div style="width:90px"><div class="fl">Speed (x)</div><input class="inp" id="speed" type="text" onchange="setSpeed()" onkeyup="later(setSpeedLater)" onblur="setSpeed(true)"></div><div style="width:90px;margin-left:10px"><div class="fl">Camera turn</div><input class="inp" id="camturn" type="text" onchange="setCam()" onkeyup="later(setCamLater)"></div><div style="width:90px;margin-left:10px"><div class="fl">Camera tilt</div><input class="inp" id="camtilt" type="text" onchange="setCam()" onkeyup="later(setCamLater)"></div></div>
+<div class="small warn">Warning: any speed multiplier higher than 10 may cause lag on lower end devices.</div>
+<div class="small" style="margin-top:6px">1 = recorded speed. Negative turns the other way.</div>
+<div class="btn in" id="bCam" data-click="1" onclick="testCam()" style="margin-top:9px">Test camera</div>
+</div>
+<div class="pn " style="left:338px;top:0px;width:326px;height:222px">
+<div class="h">Screen size</div>
+<div class="line"><div class="seg first" id="sc1440" data-click="1" onclick="pickScreen('1440')">2560 x 1440</div><div class="seg" id="sc1080" data-click="1" onclick="pickScreen('1080')">1920 x 1080</div><div class="seg" id="sccustom" data-click="1" onclick="pickScreen('custom')">Custom</div></div>
+<div class="line" id="crow" style="margin-top:10px;display:none"><input class="inp" id="cw" type="text" placeholder="Width" style="width:92px"><input class="inp" id="ch" type="text" placeholder="Height" style="width:92px;margin-left:6px"><div class="seg" data-click="1" onclick="applyCustom()">Apply</div></div>
+<div class="small" id="sctxt"></div>
+</div>
+<div class="pn " style="left:0px;top:252px;width:326px;height:144px">
+<div class="h">Visual effects</div>
+<div class="line"><div class="seg first" id="fx2" data-click="1" onclick="setFx(2,1)">Max</div><div class="seg" id="fx1" data-click="1" onclick="setFx(1,1)">Balanced</div><div class="seg" id="fx0" data-click="1" onclick="setFx(0,1)">Low</div></div>
+<div class="small" id="fxtxt"></div>
+</div>
+<div class="pn " style="left:338px;top:234px;width:326px;height:162px">
+<div class="row" style="height:26px;margin-bottom:6px"><span class="h" style="margin:0">Show BMR in screenshots</span><div class="sw" id="swcap" data-click="1" onclick="flipCap()"><span class="kn"></span></div></div>
+<div class="small" style="margin:0">Also in recordings and streams. It still hides while the macro or a test is running, so it never blocks detection.</div>
+<div class="small" style="margin-top:12px">Set Windows scaling to 100% and Roblox to fullscreen. Your own private server works best.</div>
+</div>
+</div>
+<div class="page" id="p10">
+<div class="pn" style="left:0;top:0;width:664px;height:228px;overflow:hidden"><img data-img="vortex" alt="" style="position:absolute;left:22px;top:16px;width:196px;height:196px"><img data-img="cube" alt="" style="position:absolute;left:53px;top:47px;width:134px;height:134px"><div style="position:absolute;left:252px;top:66px"><div style="font-size:44px;line-height:48px;font-weight:700">BMR</div><div style="font-size:16px;color:#c9d0ff;margin-top:6px">Block Mayhem macro, version 2.0</div></div></div>
+<div class="pn card" style="left:0px;top:240px"><div class="cn" data-k="kMelon" data-t="Melon" data-d="3"></div><div class="role">Owner</div><span class="copy" data-click="1" onclick="copyText('melonking665',this)">Copy Discord name</span></div>
+<div class="pn card" style="left:226px;top:240px"><div class="cn" data-k="kChicken" data-t="Comedic Chicken" data-d="3"></div><div class="role">Contributor</div></div>
+<div class="pn card" style="left:452px;top:240px"><div class="cn" data-k="kClaude" data-t="Claude" data-d="3"></div><div class="role">AI assistant</div></div>
+</div>
+<div class="dock">
+<div class="btn go" id="bStart" data-click="1" onclick="press('start')" style="left:34px;top:17px;width:188px"><svg class="ic" width="12" height="14" focusable="false"><path d="M0 0l12 7-12 7z" fill="currentColor"/></svg>Start<span class="k" id="k1">F1</span></div>
+<div class="btn pa off" id="bPause" data-click="1" onclick="press('pause')" style="left:232px;top:17px;width:156px"><svg class="ic" width="11" height="13" focusable="false"><path d="M0 0h4v13H0zM7 0h4v13H7z" fill="currentColor"/></svg><span id="bPauseT">Pause</span><span class="k" id="k2">F2</span></div>
+<div class="btn sp off" id="bStop" data-click="1" onclick="press('stop')" style="left:398px;top:17px;width:140px"><svg class="ic" width="12" height="12" focusable="false"><path d="M0 0h12v12H0z" fill="currentColor"/></svg>Stop<span class="k" id="k3">F3</span></div>
+<div class="dockr"><div class="big" id="rt">00:00:00</div><div class="small">Running time</div></div>
+</div>
+<div class="toast" id="toast"></div>
+<svg class="edge" width="880" height="572" focusable="false"><polygon class="ln" stroke="#2f3772" points="2,34 34,2 316,2 338,24 852,24 878,50 878,538 846,570 26,570 2,546"/><path class="ln a" d="M2 120V34L34 2H316L338 24H470M878 450V538L846 570H730"/></svg>
+</div>
+<script>
+var S = {tab: 0, opts: {}, mtype: 'User', running: false, state: 'Stopped', cycles: 0};
+var PINGS = [['ping_rareblock','Notify when a rare block spawns'],['ping_biome','Notify when a biome spawns'],['ping_crateshop','Notify when crate shop resets'],['ping_rarecrate','Notify when a rare crate spawns']];
+var MSGS = [['msg_cycle','Message when a cycle is running'],['msg_biome','Message when a biome spawns'],['msg_rareblock','Message when a rare block spawns']];
+var BKEYS = ['arctic','overworld','void','hell','heaven','glitch','golden'];
+var BNAMES = {arctic:'Arctic',overworld:'Overworld',void:'Void',hell:'Hell',heaven:'Heaven',glitch:'Glitch',golden:'Golden'};
+var BCOL = {arctic:'#7dd3fc',overworld:'#22c55e',void:'#a78bfa',hell:'#f97316',heaven:'#ffffff',glitch:'#00ffff',golden:'#ffd700'};
+var TITLES = ['', 'Home', 'Alerts', 'Crates', 'Rejoin', 'Clips', 'Webhook', 'Tests', 'Stats', 'Setup', 'Credits'];
+var IMG = {};
+var SES = {b: 0, r: 0, c: 0, last: ''};
+var FXTXT = ['Low: no animations. Lightest on your PC.', 'Balanced: smooth effects without background particles.', 'Max: particles and flowing colours (only while your mouse is over the window).'];
+function $(id) { return document.getElementById(id); }
+function A() { return window.ahk; }
+function has(el, c) { return (' ' + el.className + ' ').indexOf(' ' + c + ' ') > -1; }
+function cls(el, c, on) {
+  if (!el) { return; }
+  if (on && !has(el, c)) { el.className = el.className + ' ' + c; }
+  if (!on && has(el, c)) { el.className = (' ' + el.className + ' ').replace(' ' + c + ' ', ' ').replace(/^\s+|\s+$/g, ''); }
+}
+function later(f) { setTimeout(f, 15); }
+function txt(el, t) { if (el) { el.innerHTML = ''; el.appendChild(document.createTextNode(String(t))); } }
+function now() { return new Date().getTime(); }
+function rnd(a, b) { return a + Math.random() * (b - a); }
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
+var GSTOPS = {kArctic:['#c1effe','#55d3fa'], kOverworld:['#7de676','#35b52c'], kVoid:['#a678e0','#8f3dff'], kHell:['#d63a1e','#ff7a1a'], kHeaven:['#fff941','#fffedb'], kGlitch:['#ffd4fc','#a0ddfa','#c2e1fc'], kGolden:['#ffe680','#d4a017','#fff6c2'], kMelon:['#b8f5a0','#ff8fa3','#5ed36b'], kChicken:['#ffffff','#ffd27a','#ff9f45'], kClaude:['#d97757','#f2c4a8']};
+function mix(a, b, f) {
+  var x = parseInt(a.substr(1), 16), y = parseInt(b.substr(1), 16), o = '#', sh = [16, 8, 0];
+  for (var i = 0; i < 3; i++) { var c = Math.round(((x >> sh[i]) & 255) * (1 - f) + ((y >> sh[i]) & 255) * f); o += (c < 16 ? '0' : '') + c.toString(16); }
+  return o;
+}
+function gradAt(st, f) {
+  if (st.length == 1) { return st[0]; }
+  var p = f * (st.length - 1), i = Math.min(st.length - 2, Math.floor(p));
+  return mix(st[i], st[i + 1], p - i);
+}
+function grad(el) {
+  var t = el.getAttribute('data-t'), k = el.getAttribute('data-k'), st = GSTOPS[k] || ['#ffffff'];
+  var d = parseFloat(el.getAttribute('data-d') || '2.6'), s = parseFloat(el.getAttribute('data-s') || '0.15');
+  el.innerHTML = '';
+  for (var i = 0; i < t.length; i++) {
+    var ch = t.charAt(i);
+    if (ch == ' ') { el.appendChild(document.createTextNode(' ')); continue; }
+    var sp = document.createElement('span');
+    sp.appendChild(document.createTextNode(ch));
+    sp.style.color = gradAt(st, t.length > 1 ? i / (t.length - 1) : 0);
+    if (FX.lvl == 2) {
+      sp.style.animationName = k;
+      sp.style.animationDuration = d + 's';
+      sp.style.animationTimingFunction = 'ease-in-out';
+      sp.style.animationIterationCount = 'infinite';
+      sp.style.animationDelay = (-((t.length - i) * s)) + 's';
+    }
+    el.appendChild(sp);
+  }
+}
+function gradAll() { var g = document.querySelectorAll('[data-k]'); for (var i = 0; i < g.length; i++) { grad(g[i]); } }
+function fit() {}
+function tab(n) {
+  if (n == S.tab) { return; }
+  S.tab = n;
+  for (var i = 1; i <= 10; i++) { cls($('t' + i), 'on', i == n); cls($('p' + i), 'on', i == n); }
+  txt($('ptitle'), TITLES[n]);
+  if (n == 8) { countUp(); }
+}
+function setImg(name, data) {
+  IMG[name] = data;
+  var g = document.querySelectorAll('[data-img="' + name + '"]');
+  for (var i = 0; i < g.length; i++) { g[i].src = data; }
+}
+function heroImg(k) { var el = $('cbi'); el.setAttribute('data-img', k); if (IMG[k]) { el.src = IMG[k]; } }
+function clock() { var d = new Date(), h = d.getHours(), m = d.getMinutes(); return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m; }
+var FEED = [];
+function feed(m, bad) {
+  FEED.unshift([clock(), String(m), bad]);
+  if (FEED.length > 5) { FEED.length = 5; }
+  var f = $('feed'); f.innerHTML = '';
+  for (var i = 0; i < FEED.length; i++) {
+    var d = document.createElement('div'), t = document.createElement('i');
+    txt(t, FEED[i][0]); d.appendChild(t); d.appendChild(document.createTextNode(FEED[i][1]));
+    if (FEED[i][2]) { d.className = 'bad'; }
+    f.appendChild(d);
+  }
+}
+function ses() { txt($('sb'), SES.b); txt($('sr'), SES.r); txt($('sc'), SES.c); }
+function winMin() { try { A().Min(); } catch (e) {} }
+function winClose() { try { A().Close(); } catch (e) {} }
+function flashKey(n) {
+  var k = $('k' + n); if (!k) { return; }
+  cls(k, 'hit', true);
+  setTimeout(function () { cls(k, 'hit', false); }, 180);
+}
+var FX = {lvl: 1, cv: null, cx: null, ps: [], bs: [], w: 0, h: 0, mx: -999, my: -999, last: 0, on: false, pal: null, hot: false};
+var PAL = {Stopped: ['127,141,255','185,198,255','255,255,255'], Running: ['61,220,132','125,230,118','170,255,210','210,255,170'], Paused: ['255,176,32','255,210,122','255,236,170']};
+FX.pal = PAL.Stopped;
+function raf(f) { if (window.requestAnimationFrame) { return window.requestAnimationFrame(f); } return setTimeout(f, 33); }
+function fxSize() {
+  var p = $('panel'), w = p.offsetWidth, h = p.offsetHeight;
+  if (w != FX.w || h != FX.h) { FX.w = w; FX.h = h; FX.cv.width = w; FX.cv.height = h; }
+}
+function mkP() {
+  return {x: rnd(0, FX.w), y: rnd(0, FX.h), vx: rnd(-0.22, 0.22), vy: rnd(-0.38, -0.06), r: rnd(0.8, 2.3), t: rnd(0, 6.28), c: FX.pal[Math.floor(Math.random() * FX.pal.length)]};
+}
+function setFx(n, save) {
+  n = parseInt(n, 10); if (n !== 0 && n !== 1) { n = 2; }
+  FX.lvl = n;
+  cls(document.body, 'fx0', n == 0); cls(document.body, 'fx1', n == 1); cls(document.body, 'fx2', n == 2);
+  for (var i = 0; i <= 2; i++) { cls($('fx' + i), 'on', i == n); }
+  txt($('fxtxt'), FXTXT[n]);
+  fxSize();
+  FX.ps = []; FX.bs = [];
+  var count = n == 2 ? 24 : 0;
+  for (var j = 0; j < count; j++) { FX.ps.push(mkP()); }
+  FX.cx.clearRect(0, 0, FX.w, FX.h);
+  gradAll();
+  fxWake();
+  if (save) { try { A().SetFx(n); } catch (e) {} if (n > 0) { burst($('fx' + n), 18); } }
+}
+function fxWanted() { return (FX.lvl == 2 && FX.hot && FX.ps.length > 0) || FX.bs.length > 0; }
+function fxWake() { if (!FX.on && fxWanted()) { FX.on = true; raf(fxTick); } }
+function fxTick() {
+  if (!fxWanted()) { FX.on = false; FX.cx.clearRect(0, 0, FX.w, FX.h); return; }
+  raf(fxTick);
+  var t = now();
+  if (t - FX.last < 40) { return; }
+  FX.last = t;
+  fxDraw();
+}
+function fxDraw() {
+  fxSize();
+  var c = FX.cx, w = FX.w, h = FX.h, ps = (FX.lvl == 2 && FX.hot) ? FX.ps : [], i, p, dx, dy, d2, d, f, a;
+  c.clearRect(0, 0, w, h);
+  for (i = 0; i < ps.length; i++) {
+    p = ps[i]; p.t += 0.05; p.x += p.vx; p.y += p.vy;
+    if (FX.lvl == 2) {
+      dx = p.x - FX.mx; dy = p.y - FX.my; d2 = dx * dx + dy * dy;
+      if (d2 < 8100 && d2 > 1) { d = Math.sqrt(d2); f = (1 - d / 90) * 1.4; p.x += dx / d * f; p.y += dy / d * f; }
+    }
+    if (p.y < -6) { p.y = h + 6; p.x = rnd(0, w); }
+    if (p.y > h + 6) { p.y = -6; }
+    if (p.x < -6) { p.x = w + 6; }
+    if (p.x > w + 6) { p.x = -6; }
+    a = 0.22 + 0.4 * (0.5 + 0.5 * Math.sin(p.t));
+    c.fillStyle = 'rgba(' + p.c + ',' + a.toFixed(3) + ')';
+    c.beginPath(); c.arc(p.x, p.y, p.r, 0, 6.2832); c.fill();
+  }
+  for (i = FX.bs.length - 1; i >= 0; i--) {
+    p = FX.bs[i]; p.life -= 1;
+    if (p.life <= 0) { FX.bs.splice(i, 1); continue; }
+    p.x += p.vx; p.y += p.vy; p.vy += 0.07; p.vx *= 0.97;
+    a = p.life / p.max;
+    c.fillStyle = 'rgba(' + p.c + ',' + a.toFixed(3) + ')';
+    c.beginPath(); c.arc(p.x, p.y, p.r * (0.4 + a * 0.6), 0, 6.2832); c.fill();
+  }
+}
+function relPos(el) {
+  var pr = $('panel').getBoundingClientRect(), r = el.getBoundingClientRect();
+  if (r.right - r.left < 1) { return null; }
+  return {x: (r.left + r.right) / 2 - pr.left, y: (r.top + r.bottom) / 2 - pr.top};
+}
+function burst(el, n, pal) {
+  if (FX.lvl == 0 || !el) { return; }
+  var o = relPos(el); if (!o) { return; }
+  pal = pal || FX.pal;
+  if (FX.lvl == 1) { n = Math.ceil(n / 2); }
+  for (var i = 0; i < n; i++) {
+    var ang = rnd(0, 6.2832), sp = rnd(1.2, 3.8), life = rnd(28, 52);
+    FX.bs.push({x: o.x, y: o.y, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp - 1.2, r: rnd(1.4, 3.2), c: pal[i % pal.length], life: life, max: life});
+  }
+  if (FX.bs.length > 160) { FX.bs.splice(0, FX.bs.length - 160); }
+  fxWake();
+}
+function ripple(el, e) {
+  if (FX.lvl == 0) { return; }
+  var r = el.getBoundingClientRect(), s = document.createElement('span');
+  s.className = 'rip';
+  s.style.left = (e.clientX - r.left) + 'px'; s.style.top = (e.clientY - r.top) + 'px';
+  el.appendChild(s);
+  setTimeout(function () { if (s.parentNode) { s.parentNode.removeChild(s); } }, 650);
+}
+function plusOne(el) {
+  if (FX.lvl == 0 || !el) { return; }
+  var o = relPos(el); if (!o) { return; }
+  var d = document.createElement('div');
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
+  d.className = 'plus'; d.innerHTML = '+1';
+  d.style.left = (o.x + 14) + 'px'; d.style.top = (o.y - 14) + 'px';
+  $('panel').appendChild(d);
+  setTimeout(function () { if (d.parentNode) { d.parentNode.removeChild(d); } }, 1050);
+}
+function countUp() {
+  var els = document.querySelectorAll('.cnt'), i;
+  if (FX.lvl == 0) { return; }
+  var start = now(), dur = 600;
+  for (i = 0; i < els.length; i++) { txt(els[i], 0); }
+  function step() {
+    var k = Math.min(1, (now() - start) / dur), e = 1 - Math.pow(1 - k, 3);
+    for (var j = 0; j < els.length; j++) { txt(els[j], Math.round((parseFloat(els[j].getAttribute('data-v')) || 0) * e)); }
+    if (k < 1 && S.tab == 8) { setTimeout(step, 30); } else { for (j = 0; j < els.length; j++) { txt(els[j], els[j].getAttribute('data-v') || 0); } }
+  }
+  step();
+}
+function setState(s) {
+  s = String(s);
+  var c = 's-' + s.toLowerCase();
+  $('hst').className = 'chip ' + c; txt($('hstt'), s);
+  cls(document.body, 'st-stopped', s == 'Stopped'); cls(document.body, 'st-running', s == 'Running'); cls(document.body, 'st-paused', s == 'Paused');
+  if (s != S.state) {
+    feed('Macro ' + s.toLowerCase());
+    S.state = s;
+    FX.pal = PAL[s] || PAL.Stopped;
+    for (var i = 0; i < FX.ps.length; i++) { FX.ps[i].c = FX.pal[Math.floor(Math.random() * FX.pal.length)]; }
+    burst($('logo'), 26);
+  }
+}
+function setButtons(r, p) {
+  S.running = !!r;
+  cls($('bStart'), 'off', S.running);
+  cls($('bPause'), 'off', !S.running);
+  cls($('bStop'), 'off', !S.running);
+  txt($('bPauseT'), p ? 'Resume' : 'Pause');
+}
+function press(w) {
+  var b = $(w == 'start' ? 'bStart' : (w == 'pause' ? 'bPause' : 'bStop'));
+  if (has(b, 'off')) { return; }
+  burst(b, w == 'start' ? 34 : 18, w == 'start' ? PAL.Running : (w == 'pause' ? PAL.Paused : ['255,92,92','255,150,150','255,200,200']));
+  try { A().Click(w); } catch (e) {}
+}
+function setClock(run, life) { txt($('rt'), run); txt($('lr'), life); }
+function setCycles(n) {
+  n = parseInt(n, 10) || 0;
+  txt($('cy'), n);
+  if (n > S.cycles) { burst($('cy'), 26, PAL.Running); plusOne($('cy')); }
+  if (n === 0) { SES.b = 0; SES.r = 0; SES.c = 0; ses(); }
+  S.cycles = n;
+}
+function setStats(d) {
+  if (typeof d == 'string') { d = JSON.parse(d); }
+  txt($('lr'), d.runtime);
+  function put(id, v) { var el = $(id); el.setAttribute('data-v', v); txt(el, v); }
+  put('lc', d.cycles); put('lk', d.crates); put('lrb', d.rares || 0); put('lbo', d.bought || 0);
+  var top = 1, i;
+  for (i = 0; i < BKEYS.length; i++) { top = Math.max(top, d.b[BKEYS[i]] || 0); }
+  for (i = 0; i < BKEYS.length; i++) { put('bc_' + BKEYS[i], d.b[BKEYS[i]] || 0); $('bb_' + BKEYS[i]).style.width = Math.round(100 * (d.b[BKEYS[i]] || 0) / top) + '%'; }
+  put('btot', d.total);
+}
+function swHtml(k) {
+  return '<div class="sw" data-click="1" id="sw_' + k + '" onclick="flip(\'' + k + '\')"><span class="kn"></span></div>';
+}
+function buildRows(id, master, list) {
+  var h = '<div class="row master"><span>' + (master == 'pings_master' ? 'Pings' : 'Messages') + '</span>' + swHtml(master) + '</div>';
+  for (var i = 0; i < list.length; i++) {
+    h += '<div class="row"><span>' + list[i][1] + '</span>' + swHtml(list[i][0]) + '</div>';
+  }
+  $(id).innerHTML = h;
+}
+function buildChips() {
+  var h = '';
+  for (var i = 0; i < BKEYS.length; i++) {
+    var k = BKEYS[i];
+    h += '<div class="bchip" data-click="1" id="bp_' + k + '" onclick="bflip(\'' + k + '\')"><img alt="" data-img="' + k + '">' + BNAMES[k] + '</div>';
+  }
+  $('bchips').innerHTML = h;
+}
+function paintChips() {
+  cls($('bchips'), 'dim', !(S.opts.pings_master && S.opts.ping_biome));
+  for (var i = 0; i < BKEYS.length; i++) {
+    var el = $('bp_' + BKEYS[i]), on = !!S.bping[BKEYS[i]];
+    cls(el, 'on', on); el.style.borderColor = on ? BCOL[BKEYS[i]] : '';
+  }
+}
+function bflip(k) {
+  S.bping[k] = S.bping[k] ? 0 : 1;
+  try { A().SetBPing(k, S.bping[k]); } catch (e) {}
+  paintChips();
+  if (S.bping[k]) { burst($('bp_' + k), 12, ['255,255,255', '154,215,255']); }
+}
+var CRATES = [['Common','#e8c4b4'],['Uncommon','#8fe07a'],['Rare','#6aa8ff'],['Epic','#ff7bf5'],['Legendary','#ffc24a'],['Mythical','#ff6a6a']];
+var WRAR = [['Rare','#6aa8ff'],['Epic','#ff7bf5'],['Legendary','#ffc24a'],['Mythic','#ff6a6a'],['Godly','#c9a0ff']];
+function buildShop() {
+  var h = '', i;
+  for (i = 0; i < CRATES.length; i++) {
+    h += '<div class="cchip" data-click="1" id="cb_' + CRATES[i][0] + '" onclick="shopPick(\'buy\',' + i + ')"><svg width="34" height="34" viewBox="0 0 34 34" focusable="false"><path d="M17 2l13 7v16l-13 7L4 25V9z" fill="' + CRATES[i][1] + '"/><path d="M4 9l13 7 13-7M17 16v16" fill="none" stroke="#141834" stroke-width="2.4"/></svg>' + CRATES[i][0] + '</div>';
+  }
+  $('cbuy').innerHTML = h; h = '';
+  for (i = 0; i < WRAR.length; i++) { h += '<div class="wchip" data-click="1" id="wp_' + WRAR[i][0] + '" onclick="shopPick(\'ping\',' + i + ')">' + WRAR[i][0] + '</div>'; }
+  $('wping').innerHTML = h;
+  paintShop();
+}
+function paintWatch() {
+  cls($('swcol'), 'on', S.watch.collect); cls($('swstay'), 'on', S.watch.stay); cls($('swtrip'), 'on', S.shop.auto);
+  cls($('rswstay'), 'dim', S.watch.collect);
+}
+function watchFlip(k) {
+  S.watch[k] = S.watch[k] ? 0 : 1;
+  try { A().SetWatch(k, S.watch[k]); } catch (e) {}
+  paintWatch();
+}
+function tripFlip() {
+  var k, any = 0;
+  shopFlip('auto');
+  for (k in S.shop.buy) { if (S.shop.buy[k]) { any = 1; } }
+  if (S.shop.auto && !any) { toast('Pick crates in the Crates tab first', 1); }
+}
+function setWatchLine(t) {
+  if (S.wl === t) { return; }
+  S.wl = t; txt($('wline'), t); cls($('wline'), 'warn', /can't|must/i.test(t));
+}
+function backTest() {
+  var r = '';
+  try { r = A().BackTest(); } catch (e) {}
+  toast(r ? r : 'Background test: open another window over Roblox now', !!r);
+}
+function paintShop() {
+  if (S.watch) { paintWatch(); }
+  var i, s = S.shop, el, on;
+  cls($('swauto'), 'on', s.auto); cls($('swwmsg'), 'on', s.msg);
+  cls($('cbuy'), 'dim', !s.auto); cls($('wping'), 'dim', !s.msg);
+  for (i = 0; i < CRATES.length; i++) { el = $('cb_' + CRATES[i][0]); on = !!s.buy[CRATES[i][0]]; cls(el, 'on', on); el.style.borderColor = on ? CRATES[i][1] : ''; }
+  for (i = 0; i < WRAR.length; i++) { el = $('wp_' + WRAR[i][0]); on = !!s.ping[WRAR[i][0]]; cls(el, 'on', on); el.style.borderColor = on ? WRAR[i][1] : ''; el.style.color = on ? WRAR[i][1] : ''; }
+}
+function shopPick(kind, i) {
+  var k = (kind == 'buy' ? CRATES : WRAR)[i][0];
+  S.shop[kind][k] = S.shop[kind][k] ? 0 : 1;
+  if (kind == 'buy' && S.shop.buy[k] && !S.shop.auto) { shopFlip('auto'); toast('Automatic buying is now on'); }
+  try { A().SetShop(kind, k, S.shop[kind][k]); } catch (e) {}
+  paintShop();
+}
+function setShopLine(t) {
+  var el = $('shopst');
+  if (S.shopl === t) { return; }
+  S.shopl = t; txt(el, t); cls(el, 'off', /^(Off|Pick)/.test(t)); cls(el, 'go', /^(Next|Going|On a)/.test(t));
+}
+function shopFlip(k) {
+  S.shop[k] = S.shop[k] ? 0 : 1;
+  try { A().SetShop(k, k, S.shop[k]); } catch (e) {}
+  paintShop();
+}
+function paintSw(k, dim) {
+  var el = $('sw_' + k); if (!el) { return; }
+  var on = !!S.opts[k];
+  cls(el, 'on', on); cls(el, 'dim', dim);
+}
+function renderSw() {
+  paintSw('pings_master', false); paintSw('msgs_master', false);
+  for (var i = 0; i < PINGS.length; i++) { paintSw(PINGS[i][0], !S.opts.pings_master); }
+  for (var j = 0; j < MSGS.length; j++) { paintSw(MSGS[j][0], !S.opts.msgs_master); }
+  paintChips();
+}
+function flip(k) {
+  S.opts[k] = !S.opts[k];
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
+  try { A().SetOpt(k, S.opts[k] ? 1 : 0); } catch (e) {}
+  renderSw();
+  burst($('sw_' + k), S.opts[k] ? 14 : 6, S.opts[k] ? PAL.Running : ['255,92,92','255,150,150']);
+}
+var hookTimer = null;
+function digits(s) { return String(s || '').replace(/\D/g, ''); }
+function updPreview() {
+  var id = digits($('mid').value);
+  txt($('prev'), id ? (S.mtype == 'Role' ? '<@&' + id + '>' : '<@' + id + '>') : 'none');
+}
+function saveHook() { try { A().SetHook($('url').value, $('mid').value); } catch (e) {} }
+function hookChanged() {
+  updPreview();
+  if (hookTimer) { clearTimeout(hookTimer); }
+  hookTimer = setTimeout(saveHook, 300);
+}
+function setM(t, save) {
+  S.mtype = t;
+  cls($('mU'), 'on', t == 'User'); cls($('mR'), 'on', t == 'Role');
+  updPreview();
+  if (save) { try { A().SetMType(t); } catch (e) {} }
+}
+function hookStatus(msg, ok, info) {
+  var el = $('hookst');
+  el.innerHTML = '<i class="hs ' + (ok ? 'ok' : 'bad') + '"></i>';
+  el.appendChild(document.createTextNode('Last message: "' + msg + '" ' + (ok ? 'sent' : 'failed' + (info ? ' (' + info + ')' : ''))));
+  if (!ok) { toast('Webhook failed: ' + msg + (info ? ' (' + info + ')' : ''), 1); }
+}
+function sending(m) { var r = $('res'); r.style.color = '#ffc04d'; txt(r, m); }
+function test() {
+  sending('Sending...');
+  saveHook();
+  try { A().Test(); } catch (e) {}
+}
+function testResult(ok, info) {
+  var r = $('res');
+  r.style.color = ok ? '#4ff0a8' : '#ff8494';
+  txt(r, ok ? 'Sent successfully' : 'Failed' + (info ? ' (' + info + ')' : '') + ' - check the webhook URL');
+  if (ok) { toast('Test message sent'); burst($(S.tab == 7 ? 'res' : 'bTest'), 24); }
+}
+var CB = {since: 0};
+function fmtDur(s) {
+  var h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60;
+  function p(n) { return n < 10 ? '0' + n : '' + n; }
+  return h ? h + 'h ' + p(m) + 'm ' + p(x) + 's' : (m ? m + 'm ' + p(x) + 's' : x + 's');
+}
+function tickBiome() { if (CB.since) { txt($('cbt'), 'for ' + fmtDur(Math.max(0, Math.floor(now() / 1000 - CB.since)))); } }
+function setBiome(k, name, since) {
+  var el = $('cb');
+  txt(el, name); el.style.color = BCOL[k] || '#ffffff'; cls(el, 'wait', false); heroImg(k);
+  if (k != SES.last) {
+    if (SES.last && S.running) { SES.b += 1; ses(); }
+    SES.last = k; feed(name + ' biome');
+  }
+  CB.since = parseInt(since, 10) || 0;
+  tickBiome();
+  burst(el, 30, [hexRgb(BCOL[k] || '#ffffff'), '255,255,255']);
+}
+function hexRgb(h) { return parseInt(h.substr(1, 2), 16) + ',' + parseInt(h.substr(3, 2), 16) + ',' + parseInt(h.substr(5, 2), 16); }
+setInterval(tickBiome, 1000);
+function setDetect(t) {}
+var SC = {mode: '1440', w: 0, h: 0, real: ''};
+function paintScreen() {
+  cls($('sc1440'), 'on', SC.mode == '1440'); cls($('sc1080'), 'on', SC.mode == '1080'); cls($('sccustom'), 'on', SC.mode == 'custom');
+  $('crow').style.display = SC.mode == 'custom' ? '' : 'none';
+  txt($('sctxt'), 'Your screen is ' + SC.real + '. Pick the size Roblox runs at in fullscreen.');
+}
+function pickScreen(m) {
+  SC.mode = m; paintScreen();
+  if (m != 'custom') {
+    var r = '';
+    try { r = A().SetScreen(m, 0, 0); } catch (e) {}
+    toast(r == 'ok' ? 'Screen size saved' : (r || 'Could not save'), r != 'ok');
+  }
+}
+function applyCustom() {
+  var w = parseInt($('cw').value, 10) || 0, h = parseInt($('ch').value, 10) || 0, r = '';
+  toast('Preparing ' + w + 'x' + h + '...');
+  try { r = A().SetScreen('custom', w, h); } catch (e) {}
+  toast(r == 'ok' ? 'Custom size saved' : (r || 'Could not save'), r != 'ok');
+}
+function paintCap() { cls($('swcap'), 'on', S.cap); }
+function flipCap() {
+  S.cap = !S.cap; paintCap();
+  try { A().SetShowCap(S.cap ? 1 : 0); } catch (e) {}
+  toast(S.cap ? 'BMR now shows in screenshots' : 'BMR is hidden from screenshots');
+}
+var nameTimer = null;
+function nameChanged() {
+  if (nameTimer) { clearTimeout(nameTimer); }
+  nameTimer = setTimeout(function () { try { A().SetPlayer($('pname').value); } catch (e) {} }, 300);
+}
+var camTimer = null;
+function setCam() { try { A().SetCam($('camturn').value, $('camtilt').value); } catch (e) {} }
+function setCamLater() { if (camTimer) { clearTimeout(camTimer); } camTimer = setTimeout(setCam, 500); }
+var spdTimer = null;
+function setSpeed(fmt) { var r = ''; try { r = A().SetSpeed($('speed').value); } catch (e) {} if (fmt === true) { $('speed').value = r || '1'; } }
+function setSpeedLater() { if (spdTimer) { clearTimeout(spdTimer); } spdTimer = setTimeout(setSpeed, 500); }
+function testCam() {
+  setCam();
+  var r = '';
+  try { r = A().TestCam(); } catch (e) {}
+  toast(r ? r : 'Camera test: switch to Roblox now');
+}
+var dminTimer = null;
+function setDmin(fmt) {
+  var r = '';
+  try { r = A().SetDetectMin($('dmin').value); } catch (e) {}
+  if (fmt === true) { $('dmin').value = r || ''; }
+}
+function setDminLater() { if (dminTimer) { clearTimeout(dminTimer); } dminTimer = setTimeout(setDmin, 500); }
+var WATCH = {};
+function watchStart(id, label) {
+  if (WATCH[id]) { clearInterval(WATCH[id]); }
+  var end = now() + 60000, el = $(id + '_t'), old = el.getAttribute('data-old') || el.innerHTML;
+  el.setAttribute('data-old', old);
+  cls($(id), 'busy', true);
+  function step() {
+    var s = Math.ceil((end - now()) / 1000);
+    if (s <= 0) { clearInterval(WATCH[id]); WATCH[id] = 0; el.innerHTML = old; cls($(id), 'busy', false); return; }
+    txt(el, label + ', ' + s + 's left');
+  }
+  WATCH[id] = setInterval(step, 500); step();
+}
+function walkTest() {
+  var r = '';
+  try { r = A().WalkTest(); } catch (e) {}
+  toast(r ? r : 'Walk test: switch to Roblox now', !!r);
+}
+var HOW = {
+  off: ['Pick Medal or OBS above.', 'BMR then saves a clip of every rare find you get a message for, and puts it into that Discord message.'],
+  medal: ['In Medal, open Settings, then the clip settings.', 'Set a clip hotkey (F8 by default) with a clip length of 15 seconds.', 'Enter the same hotkey on the left.', 'Keep Medal open and check that it is recording Roblox.', 'Press Test clip.'],
+  obs: ['In OBS, open Settings, Output, turn on Replay Buffer, set 15 seconds, then press OK. The next hotkey only shows up after that.', 'Open Settings, Hotkeys and scroll down to the Replay Buffer part. Give Save Replay a key, for example F8 (not Start or Stop Replay Buffer).', 'Enter the same hotkey on the left.', 'On the main screen, press Start Replay Buffer. Do this every time you open OBS.', 'Press Test clip.']
+};
+function clipState(d) {
+  var i, h = '', a, k = ['off', 'medal', 'obs'];
+  if (typeof d == 'string') { try { d = JSON.parse(d); } catch (e) { return; } }
+  if (!d) { return; }
+  S.clip = d; a = HOW[d.app];
+  for (i = 0; i < 3; i++) { cls($('cl_' + k[i]), 'on', d.app == k[i]); }
+  for (i = 0; i < a.length; i++) { h += d.app == 'off' ? '<div class="how0">' + a[i] + '</div>' : '<div class="how"><b>' + (i + 1) + '</b>' + a[i] + '</div>'; }
+  if (d.app != 'off' && !d.ff) { h += '<div class="how0 warn">Put ffmpeg.exe next to BMR.ahk, or clips are too big for Discord.</div>'; }
+  $('clhow').innerHTML = h;
+  txt($('clh'), d.app == 'off' ? 'How it works' : 'Set up ' + (d.app == 'obs' ? 'OBS' : 'Medal'));
+  $('clkey').value = d.key || ''; $('cldir').value = d.dir || '';
+  cls($('clA'), 'dim', d.app == 'off');
+  txt($('cltxt'), d.txt); cls($('cltxt'), 'warn', d.app != 'off' && !/^Ready: /.test(d.txt));
+  cls($('clkey'), 'ask', d.app != 'off' && !d.key);
+}
+function clipSet(k, v) { try { clipState(A().SetClip(k, v)); } catch (e) {} }
+function clipApp(a) {
+  clipSet('app', a);
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
+  if (a != 'off' && S.clip && !S.clip.key) { toast('Enter your clip hotkey'); try { $('clkey').focus(); } catch (e) {} }
+}
+function clipKey() { if (S.clip && $('clkey').value !== (S.clip.key || '')) { clipSet('key', $('clkey').value); } }
+function clipDir() { if (S.clip && $('cldir').value !== (S.clip.dir || '')) { clipSet('dir', $('cldir').value); } }
+function clipAct(fn, msg) {
+  var r = '';
+  try { r = A()[fn](); } catch (e) {}
+  if (r || msg) { toast(r ? r : msg, !!r); }
+}
+function clipTest() { clipKey(); clipDir(); clipAct('ClipTest', 'Test clip: making a clip, this can take half a minute'); }
+function paintRej(t) {
+  cls($('swrj'), 'on', S.rej.on); cls($('swrjp'), 'on', S.rej.ping);
+  if (t) { txt($('rjtxt'), t); cls($('rjtxt'), 'warn', !/^(Private|Game)/.test(t)); }
+}
+function rejChanged() {
+  var v = $('rjlink').value, r = '';
+  if (v === S.rej.link) { return; }
+  S.rej.link = v;
+  try { r = A().SetRejoin('link', v); } catch (e) {}
+  paintRej(r);
+}
+function rejFlip(k) {
+  S.rej[k] = S.rej[k] ? 0 : 1;
+  try { A().SetRejoin(k, S.rej[k]); } catch (e) {}
+  paintRej('');
+}
+function joinTest() {
+  var r = '';
+  rejChanged();
+  try { r = A().JoinTest(); } catch (e) {}
+  toast(r ? r : 'Join test: leaving and joining your server', !!r);
+}
+function shopTest() {
+  var r = '';
+  try { r = A().ShopTest(); } catch (e) {}
+  toast(r ? r : 'Shop test: switch to Roblox now', !!r);
+}
+function crateWatch() { saveHook(); try { A().CrateWatch(); } catch (e) {} }
+function rareWatch() { saveHook(); try { A().SetPlayer($('pname').value); A().RareWatch(); } catch (e) {} }
+function testCrate() { sending('Sending...'); saveHook(); try { A().TestCrate(); } catch (e) {} }
+function testWorker() { sending('Sending...'); saveHook(); try { A().TestWorker(); } catch (e) {} }
+function testRare() { sending('Reading the screen...'); saveHook(); try { A().SetPlayer($('pname').value); A().TestRare(); } catch (e) {} }
+function crateFound(rar) { SES.c += 1; ses(); toast(rar + ' crate in the shop'); }
+function rareFound(block, rarity) {
+  SES.r += 1; ses(); plusOne($('sr'));
+  toast('Rare find: ' + block + ' (' + rarity + ')');
+  burst($('logo'), 60, ['255,215,0', '255,255,255', '127,141,255']);
+}
+function screenTest() { try { A().ScreenTest(); } catch (e) {} toast('Screen test in 3 seconds: switch to Roblox'); }
+function testDone(r) { txt($('sttxt'), String(r) + (/^Background/.test(r) ? '' : '. Full report: BMR_test.txt')); }
+function resetDetect() { try { A().ResetDetect(); } catch (e) {} SES.last = ''; CB.since = 0; txt($('cbt'), ''); var c = $('cb'); txt(c, 'Waiting for a change'); c.style.color = ''; cls(c, 'wait', true); heroImg('cube'); toast('Biome tracking reset'); }
+var toastTimer = null;
+function toast(m, bad) {
+  m = String(m);
+  if (/^Rare block test running/.test(m)) { watchStart('bWatchR', 'Reading'); }
+  if (/^Crate test running/.test(m)) { watchStart('bWatchC', 'Reading'); }
+  if (/test/i.test(m) && !/Test message sent|switch to Roblox/.test(m)) { txt($('sttxt'), m); }
+  if (!/saved$|Copied|^(Camera|Walk|Shop|Join|Background) test: switch|Test message sent/.test(m)) { feed(m, bad); }
+  var t = $('toast'); txt(t, m); cls(t, 'bad', !!bad); cls(t, 'show', true);
+  if (toastTimer) { clearTimeout(toastTimer); }
+  toastTimer = setTimeout(function () { cls(t, 'show', false); }, 2600);
+}
+function copyText(t, el) { try { A().Copy(t); } catch (e) {} toast('Copied!'); burst(el, 20, ['88,101,242','154,215,255','255,255,255']); }
+function openYT() { try { A().Open('yt'); } catch (e) {} }
+document.onmousedown = function (e) {
+  e = e || window.event;
+  if (e.button !== 0) { return; }
+  var t = e.target || e.srcElement;
+  while (t && t.nodeType == 1) {
+    if (t.getAttribute('data-click') !== null) {
+      if (has(t, 'btn') || has(t, 'tab') || has(t, 'seg') || has(t, 'wb') || has(t, 'copy')) { if (!has(t, 'off')) { ripple(t, e); } }
+      return;
+    }
+    if (String(t.tagName).toLowerCase() == 'input') { return; }
+    t = t.parentNode;
+  }
+  try { A().Drag(); } catch (x) {}
+};
+var lastMove = 0;
+function setHot(on) {
+  if (FX.hot == on) { return; }
+  FX.hot = on;
+  cls(document.body, 'idle', !on);
+  if (on) { fxWake(); }
+}
+document.onmousemove = function (e) {
+  e = e || window.event;
+  setHot(true);
+  if (FX.lvl < 2) { return; }
+  var t = now(); if (t - lastMove < 50) { return; } lastMove = t;
+  var pr = $('panel').getBoundingClientRect();
+  FX.mx = e.clientX - pr.left; FX.my = e.clientY - pr.top;
+};
+document.onmouseout = function (e) {
+  e = e || window.event;
+  var to = e.relatedTarget || e.toElement;
+  if (!to || String(to.nodeName).toLowerCase() == 'html') { FX.mx = -999; FX.my = -999; setHot(false); }
+};
+document.oncontextmenu = function () { return false; };
+document.onselectstart = function (e) {
+  e = e || window.event;
+  var t = e.target || e.srcElement;
+  return !!(t && t.tagName && String(t.tagName).toLowerCase() == 'input');
+};
+document.ondragstart = function () { return false; };
+function boot(json) {
+  var d = JSON.parse(json);
+  FX.cv = $('cv'); FX.cx = FX.cv.getContext('2d');
+  S.opts = d.opts;
+  S.bping = d.bping;
+  buildRows('pingRows', 'pings_master', PINGS);
+  buildRows('msgRows', 'msgs_master', MSGS);
+  buildChips();
+  S.shop = d.shop; buildShop();
+  clipState(d.clip); S.watch = d.watch; paintWatch();
+  S.rej = d.rejoin; $('rjlink').value = d.rejoin.link || ''; paintRej(d.rejoin.txt);
+  $('feed').innerHTML = '<div class="none">Nothing yet. Press Start, then switch to Roblox.</div>';
+  renderSw();
+  $('url').value = d.url;
+  $('mid').value = d.mid;
+  setM(d.mtype, 0);
+  setStats(d.stats);
+  setDetect(d.detect);
+  $('pname').value = d.player || '';
+  $('dmin').value = d.dmin || '';
+  $('speed').value = d.speed || '1';
+  $('camturn').value = (d.camturn === undefined) ? 355 : d.camturn;
+  $('camtilt').value = (d.camtilt === undefined) ? 250 : d.camtilt;
+  S.cap = !!d.showcap; paintCap();
+  SC = d.screen; $('cw').value = SC.w || ''; $('ch').value = SC.h || ''; paintScreen();
+  tab(1);
+  setFx(d.fx, 0);
+}
+</script>
+</body></html>
+)
+    h .= part "`n"
+    return h
+}
+; ------------------------------ SETTINGS / STATS ------------------------------
+LoadSettings() {
+    global iniFile, Opt, MasterOf, AllToggleKeys, PingList, MsgList
+    global WebhookUrl, MentionId, MentionType
+    global lifeRuntimeMs, lifeCycles, lifeCrates, lifeRares, Biome, BiomeKeys
+
+    AllToggleKeys.Push("pings_master")
+    AllToggleKeys.Push("msgs_master")
+    for _, item in PingList {
+        AllToggleKeys.Push(item[1])
+        MasterOf[item[1]] := "pings_master"
+    }
+    for _, item in MsgList {
+        AllToggleKeys.Push(item[1])
+        MasterOf[item[1]] := "msgs_master"
+    }
+    for _, k in AllToggleKeys {
+        IniRead, v, %iniFile%, Misc, %k%, 0
+        Opt[k] := (v = 1) ? 1 : 0
+    }
+
+    IniRead, WebhookUrl, %iniFile%, Webhook, url, %A_Space%
+    IniRead, MentionId, %iniFile%, Webhook, mention_id, %A_Space%
+    IniRead, MentionType, %iniFile%, Webhook, mention_type, User
+    WebhookUrl := Trim(WebhookUrl)
+    MentionId := Trim(MentionId)
+    if (MentionType != "Role")
+        MentionType := "User"
+
+    IniRead, lifeRuntimeMs, %iniFile%, Stats, runtime_ms, 0
+    IniRead, lifeCycles, %iniFile%, Stats, cycles, 0
+    IniRead, lifeCrates, %iniFile%, Stats, crates, 0
+    IniRead, lifeRares, %iniFile%, Stats, rares, 0
+    lifeRares += 0
+    for _, k in BiomeKeys {
+        IniRead, v, %iniFile%, Stats, biome_%k%, 0
+        Biome[k] := v + 0
+    }
+    lifeRuntimeMs += 0
+    lifeCycles += 0
+    lifeCrates += 0
+}
+
+SaveStats() {
+    global iniFile, lifeRuntimeMs, lifeCycles, lifeCrates, lifeRares, lifeBought, Biome, BiomeKeys
+    IniWrite, %lifeRuntimeMs%, %iniFile%, Stats, runtime_ms
+    IniWrite, %lifeCycles%, %iniFile%, Stats, cycles
+    IniWrite, %lifeCrates%, %iniFile%, Stats, crates
+    IniWrite, %lifeRares%, %iniFile%, Stats, rares
+    IniWrite, %lifeBought%, %iniFile%, Stats, bought
+    for _, k in BiomeKeys {
+        v := Biome[k]
+        IniWrite, %v%, %iniFile%, Stats, biome_%k%
+    }
+}
+
+; ------------------------------ DISCORD WEBHOOK ------------------------------
+JsonEsc(s) {
+    s := StrReplace(s, "\", "\\")
+    s := StrReplace(s, """", "\""")
+    s := StrReplace(s, "`r", "")
+    s := StrReplace(s, "`n", "\n")
+    return s
+}
+
+; ------------------------------ COLLECTING ------------------------------
+; reset the character, wait 5 s, zoom all the way out, turn the camera 180 degrees and tilt it down
+ResetAndAim() {
+    global CamTurn, CamTilt
+    EnsureRoblox()
+    ShopCloseIfOpen("before a reset")
+    KeySend("{Esc}")
+    Wait(1000)
+    KeySend("r")
+    Wait(500)
+    KeySend("{Enter}")
+    Wait(5000)
+    if (ShopCloseIfOpen("after a reset"))        ; it was hidden by a spawning biome before
+        Wait(500)
+    MouseMove, % A_ScreenWidth // 2, % A_ScreenHeight // 2, 0
+    ; zoom out: mouse wheel down (sent quickly; Roblox stops at its maximum distance)
+    SetKeyDelay, 5, 5
+    try KeySend("{WheelDown 60}")
+    SetKeyDelay, 30, 30
+    Wait(400)
+    CameraDrag(CamTurn, 0)      ; turn round
+    Wait(300)
+    CameraDrag(0, CamTilt)      ; look down
+    Wait(300)
+}
+
+; holds the right mouse button and moves the mouse by dx, dy in small steps (rotates the Roblox camera)
+CameraDrag(dx, dy) {
+    if (!dx && !dy)
+        return
+    MouseMove, % A_ScreenWidth // 2, % A_ScreenHeight // 2, 0
+    try {
+        KeySend("{RButton down}")
+        Sleep, 120
+        steps := Ceil(Max(Abs(dx), Abs(dy)) / 8)
+        mx0 := 0, my0 := 0
+        Loop, %steps%
+        {
+            nx := Round(dx * A_Index / steps), ny := Round(dy * A_Index / steps)
+            DllCall("mouse_event", "UInt", 0x0001, "Int", nx - mx0, "Int", ny - my0, "UInt", 0, "UPtr", 0)
+            mx0 := nx, my0 := ny
+            Sleep, 10
+        }
+        Sleep, 120
+    } finally {
+        KeySend("{RButton up}")
+    }
+}
+
+; milliseconds from the precise clock (A_TickCount only moves in steps of about 15 ms)
+ClockMs() {
+    static f := 0
+    if (!f)
+        DllCall("QueryPerformanceFrequency", "Int64*", f)
+    c := 0
+    DllCall("QueryPerformanceCounter", "Int64*", c)
+    return c * 1000 / f
+}
+
+; presses or releases a mouse button at x, y. Position and button go out as ONE event, so a click can't land
+; next to its spot however fast they follow each other.
+FastButton(msg, x, y) {
+    global Held
+    static flag := {0x201: 0x2, 0x202: 0x4, 0x204: 0x8, 0x205: 0x10}
+    EnsureRoblox()
+    if (!WinActive("ahk_exe RobloxPlayerBeta.exe") && (msg = 0x201 || msg = 0x204))   ; never click in another window
+        return
+    ax := Ceil(x * 65536 / A_ScreenWidth), ay := Ceil(y * 65536 / A_ScreenHeight)
+    DllCall("mouse_event", "UInt", 0x8001 | flag[msg], "Int", ax, "Int", ay, "UInt", 0, "UPtr", 0)
+    b := (msg < 0x204) ? "LButton" : "RButton"
+    if (msg = 0x201 || msg = 0x204)
+        Held[b] := 1
+    else
+        Held.Delete(b)
+}
+
+; Playback faster than recorded. Every click is played, in order and in its own place; mouse moves in between
+; are only sent when there is time for them, so the usual pause after each mouse event does not limit the speed.
+PlayFast(P, spd) {
+    global R
+    cx := A_ScreenWidth / 2, n := P.Length(), i := 1, start := ClockMs(), lastBtn := 0
+    SetMouseDelay, -1
+    SetKeyDelay, -1, -1
+    DllCall("winmm\timeBeginPeriod", "UInt", 1)         ; 1 ms sleeps instead of about 15 ms
+    try {
+        while (i <= n) {
+            now := ClockMs()
+            if (now - start - P[i].t / spd > 100)       ; held up (screen reading): carry on from here, don't rush
+                start := now - P[i].t / spd
+            mv := ""
+            while (i <= n && start + P[i].t / spd <= now) {
+                e := P[i], i++
+                if (e.m = 0x200) {
+                    mv := e
+                    continue
+                }
+                mv := ""
+                FastButton(e.m, Round(cx + (e.x - 1280) * R), Round(e.y * R))
+                lastBtn := ClockMs()
+                break                                   ; one press or release at a time, so the game sees both
+            }
+            ; a move on its own only when no click is close, so it can never pull a click off its spot
+            j := i
+            while (j <= n && P[j].m = 0x200)
+                j++
+            if (IsObject(mv) && (j > n || start + P[j].t / spd - now > 12) && now - lastBtn > 12)
+                MouseMove, % Round(cx + (mv.x - 1280) * R), % Round(mv.y * R), 0
+            Wait(0)                                     ; screen checks, Stop, Pause
+            DllCall("Sleep", "UInt", 1)
+        }
+        KeySend("{LButton up}")
+    } finally {
+        DllCall("winmm\timeEndPeriod", "UInt", 1)
+        SetMouseDelay, 10
+        SetKeyDelay, 30, 30
+    }
+    Wait(20)
+}
+
+; ClickPattern.rec (TinyTask): records of 20 bytes - message, x, y, time (ms), window.
+; Mouse moves and button presses are kept; positions were recorded on a 2560 x 1440 screen.
+LoadPattern() {
+    global PatternFile
+    static P := "", stamp := ""
+    FileGetTime, mt, %PatternFile%
+    if (IsObject(P) && mt = stamp)
+        return P
+    stamp := mt
+    P := []
+    if (!FileExist(PatternFile))
+        return P
+    FileGetSize, sz, %PatternFile%
+    if (sz < 20 || sz > 20000000)
+        return P
+    FileRead, bin, *c %PatternFile%
+    n := sz // 20, t0 := ""
+    Loop, %n%
+    {
+        off := (A_Index - 1) * 20
+        msg := NumGet(bin, off, "UInt")
+        if (msg != 0x200 && msg != 0x201 && msg != 0x202 && msg != 0x204 && msg != 0x205)
+            continue
+        tm := NumGet(bin, off + 12, "UInt")
+        if (t0 = "")
+            t0 := tm
+        P.Push({m: msg, x: NumGet(bin, off + 4, "Int"), y: NumGet(bin, off + 8, "Int"), t: tm - t0})
+    }
+    return P
+}
+
+; plays the click pattern once, with its recorded timing. Positions are scaled from 2560 x 1440 to the
+; chosen screen size (centred). Screen checks run in the gaps between clicks; if one takes a moment,
+; the rest of the pattern simply shifts later instead of rushing.
+PlayPattern() {
+    global R, PlaySpeed
+    P := LoadPattern()
+    if (!P.Length())
+        return
+    if (PlaySpeed > 1) {
+        PlayFast(P, PlaySpeed)
+        return
+    }
+    cx := A_ScreenWidth / 2
+    start := A_TickCount
+    for _, e in P {
+        due := start + e.t / PlaySpeed
+        late := A_TickCount - due
+        if (late > 100)
+            start += late, due += late
+        if (due > A_TickCount)
+            Wait(due - A_TickCount)
+        px := Round(cx + (e.x - 1280) * R), py := Round(e.y * R)
+        MouseMove, %px%, %py%, 0
+        if (e.m = 0x201)
+            KeySend("{LButton down}")
+        else if (e.m = 0x202)
+            KeySend("{LButton up}")
+        else if (e.m = 0x204)
+            KeySend("{RButton down}")
+        else if (e.m = 0x205)
+            KeySend("{RButton up}")
+    }
+    KeySend("{LButton up}")
+    Wait(100)
+}
+
+; ------------------------------ WALKING TO THE CRATE SHOP ------------------------------
+; The camera always keeps the player in the exact middle of the screen, looking down. So wherever the
+; white spawn square is on screen tells where the player stands. The macro keeps looking at that square
+; while it walks and steers along the route, so the random spawn spot, lag and walk speed do not matter.
+; Map unit: 1 = one side of the spawn square. x = right, y = forward (up on screen), 0,0 = its middle.
+; Made from Melon's drawing: NavRoute = red line, NavGoal = yellow circle, NavZones = blue boxes.
+NavRoute() {
+    static P := ""
+    if (!IsObject(P))
+        P := NavPoints("0.000,0.720|-0.020,1.200|-0.030,1.700|-0.050,2.400|-0.090,3.300|-0.120,3.820|-0.245,4.100|-0.750,4.620|-1.570,5.440|-1.690,5.740|-1.850,5.970|-1.980,6.080|-2.200,6.120|-2.600,6.100|-2.860,6.120", "|")
+    return P
+}
+
+NavGoal() {
+    static G := ""
+    if (!IsObject(G))
+        G := NavPoints("-3.187,6.261", "|")[1]
+    return G
+}
+
+NavZones() {
+    static B := ""
+    if (IsObject(B))
+        return B
+    z := "0.33,6.19 -1.82,6.10 -1.88,7.05 0.30,7.14|2.80,4.75 0.84,4.67 0.80,6.34 2.82,6.42|0.21,5.69 -0.73,5.65 -0.75,5.94 0.20,5.97|-1.77,3.71 -3.36,3.65 -3.55,5.56 -1.90,5.62|0.53,4.64 -0"
+    z .= ".40,4.61 -0.44,5.47 0.51,5.51|-1.14,3.68 -1.62,3.66 -1.69,4.63 -1.20,4.65|2.84,3.58 0.30,3.48 0.27,4.44 2.86,4.54|-0.72,3.77 -1.01,3.76 -1.03,4.17 -0.74,4.18|-0.28,2.58 -1.82,2.52 "
+    z .= "-1.88,3.34 -0.32,3.40|1.84,2.55 0.27,2.48 0.24,3.35 1.84,3.42|-1.22,1.36 -1.47,1.79 -0.46,2.42 -0.21,1.98|-1.56,1.77 -1.95,1.76 -1.98,2.15 -1.58,2.16|1.55,1.04 0.40,0.99 0.37,2.12 "
+    z .= "1.53,2.17|-1.77,-0.59 -2.28,-0.62 -2.48,1.67 -1.94,1.69|-1.00,0.26 -1.56,0.24 -1.66,1.59 -1.08,1.61|-1.07,1.38 -1.31,1.37 -1.33,1.60 -1.08,1.61|2.10,1.02 1.67,1.00 1.66,1.53 2.10,1"
+    z .= ".55|1.34,-0.27 0.86,-0.29 0.83,0.92 1.32,0.94|2.15,-1.42 1.48,-1.45 1.45,0.87 2.15,0.90|-1.06,-0.60 -1.62,-0.62 -1.67,0.05 -1.10,0.07|1.21,-1.56 -1.06,-1.65 -1.12,-0.73 1.19,-0.64|"
+    z .= "-1.18,-1.61 -1.92,-1.64 -1.99,-0.81 -1.23,-0.78|-3.07,5.00 -4.20,5.00 -4.20,7.60 -3.07,7.60|-1.95,6.45 -3.07,6.45 -3.07,7.60 -1.95,7.60"
+    B := []
+    for _, box in StrSplit(z, "|")
+        B.Push(NavPoints(box, " "))
+    return B
+}
+
+NavPoints(s, sep) {
+    o := []
+    for _, e in StrSplit(s, sep) {
+        q := StrSplit(e, ",")
+        o.Push([q[1] + 0, q[2] + 0])
+    }
+    return o
+}
+
+; lamp posts beside the path
+NavLamps() {
+    static L := ""
+    if (!IsObject(L))
+        L := NavPoints("0.19,1.28|-0.27,0.84|-0.33,3.99|-0.99,4.99|-2.07,5.85|-0.70,5.92|0.16,6.31", "|")
+    return L
+}
+
+; is this spot inside (or within "pad" of) a no-go zone?
+NavForbidden(x, y, pad := 0.04) {
+    for _, q in NavLamps()
+        if ((x - q[1]) ** 2 + (y - q[2]) ** 2 < (0.07 + pad) ** 2)
+            return true
+    for _, B in NavZones() {
+        side := 0, inside := true
+        Loop, 4
+        {
+            a := B[A_Index], c := B[Mod(A_Index, 4) + 1]
+            dx := c[1] - a[1], dy := c[2] - a[2]
+            cr := (dx * (y - a[2]) - dy * (x - a[1])) / Sqrt(dx * dx + dy * dy)
+            if (A_Index = 1)
+                o := B[3], side := ((dx * (o[2] - a[2]) - dy * (o[1] - a[1])) > 0) ? 1 : -1
+            if (cr * side < -pad) {
+                inside := false
+                break
+            }
+        }
+        if (inside)
+            return true
+    }
+    return false
+}
+
+; ---------- finding the spawn square ----------
+; Compiled helper (source: a brightness filter and a sliding outline match); plain AutoHotkey is too slow.
+NavCode() {
+    static p := 0
+    if (p)
+        return p
+    if (A_PtrSize = 8) {
+        b := "QVeJyEmJ0kFWRYnOQVVBVFVXVlNIg+xYTImEJLAAAABEi6Qk0AAAAEiLrCTYAAAATIu8JOAAAACFyXVCRA+vtCTAAAAAMdJFifBBOdAPjvIEAABFD7ZMkgFBD7YMkkiLnCSwAAAAQo0MSUUPtkySAkQBycH5AogME0j/wuvMg/kCD4XtAQAA"
+        b .= "i0UMRIttCEG4////f0Ux27n///9/MduJRCRAQo0EpQAAAABImEiJRCQoQo0EjQAAAABImEiJRCQgRDlsJEAPjFIBAACLRQSLVQCJRCQcOVQkHA+MNgEAAEiLhCTIAAAARA+/CA+/QAJBAdFEAehEic8Jxw+IDgEAAEONNAxEOfYPjwEBAABB"
+        b .= "jTQEO7QkwAAAAA+P8AAAAP/ASWP8TWPJx0QkGAEAAABBD6/GSIl8JBBEicdImEwByEUxyUQ5wQ9N+UiJRCQIiXwkREQ5ZCQYfW1Ii0QkEEiLfCQIvgEAAABIA7wksAAAAEwB0EiJfCQ4SIlEJDBIi0QkMA+2PDBIi0QkOA+2BDApx4n499gP"
+        b .= "SfhIg8YEQQH5QTn0f9lIi3wkKEiLRCQgSAF8JBBIAUQkCEQ5TCREfAeDRCQYBOuMRDnJfhyJ0CnYRInrRCnbD6/AD6/bAdiD+BB+JUGJyOsgRTnIfiOJ0ESJ7inYRCneD6/AD6/2AfCD+BFFD03B6whEiclFieuJ0//C6cD+//9B/8Xpo/7/"
+        b .= "/0GNRCQCQbkEAAAAQYkfmUWJXwRB9/kPr8BBicGFwHUGQbkBAAAAiciZQff5QYlHCLjnAwAAQYH4////f3QHRInAmUH3+UGJRwyB+f///38PlcDpzgIAAIP5A3VaTIuEJLAAAABNY8wxyUQ54X0+MdJIi4QkyAAAAEiLnCTIAAAAD79AAkQP"
+        b .= "vxsByEEPr8YB0EQB2EiYQYoEAkGIBBBI/8JBOdR/y//BTQHI6724AQAAAOlyAgAAi0UQMdLHRCQQwL3w/4lEJCCLRRSJRCQ4i0UYSYkXiUQkREFrxAZJiVcIRItdCIlEJDBBjUH+iUQkSIuEJMAAAACD6AKJRCRMRDldDA+MEgIAAItdADld"
+        b .= "BA+M+gEAADHATIuMJMgAAABFMe0x/4lEJECJRCQciUQkCEQ5ZCQID42BAQAARQ+/AUEPv0ECQQHYRAHYQYP4AQ+OWwEAAIP4AQ+OUgEAAEQ5RCRID45HAQAAOUQkTA+OPQEAAEEPv1EIRQ+/UQpCjTQCQY0MAol0JBgJzg+IHwEAAESJxinW"
+        b .= "icJEKdJBifJBCdIPiAkBAABEi1QkGDl0JBhED0zWRTnyD43zAAAAOdFBidJED03RRDuUJMAAAAAPjdwAAABBD6/GTWPARQ+/UQRImEwBwEUPv0EGSAOEJLAAAABFD6/GRQHCRA+2AESJVCQoTWPSRg+2FBBEOhBFD0LQRItEJChB99hNY8BG"
+        b .= "D7YEAItEJBhFOcJFD03CQQ+vzkEPr9YBwUiLhCSwAAAAAfJIY8mDfCREAEhj0g+2DAhED7YUEHQXi0QkCL4OAAAAmff+/8iD+AJED0PR6wdBOcpED0zRRSnQ/8dEOUQkOH8G/0QkHOsDQf/FuOz///9BOcBED0zAuDwAAABBOcBED0/AQ41E"
+        b .= "LQBEAUQkQEQ54H9V/0QkCEmDwQzpdP7//0ONRC0ARDngfz5rxwqLdCQwOfB8M2lEJBzoAwAAmff/icFrRCRACpn3/2vRZAHCOVQkEH0TQYkfRYlfBEGJTwhBiUcMiVQkEItEJCABw+n9/f//i0QkIEEBw+nk/f//gXwkEMG98P8PncAPtsBI"
+        b .= "g8RYW15fXUFcQV1BXkFfw5CQkJCQkJCQkJA="
+    } else {
+        b := "VYnlV1ZTg+xEi0UIhcB1N4tdFA+vXRgx0jnTD46fBAAAi3UMi30MD7Z0lgEPtgyXAfYB8Q+2dJcCAfGLdRDB+QKIDBZC69KD+AIPhdQBAACLRSQxycdF8P///38x9olN6L////9/i1gIi0AMiUXMi0UgweACiUXIi0UUweACiUXUOV3MD4w+"
+        b .= "AQAAi0UkiwCJReyLRSSLQASJRdCLVew5VdAPjBsBAACLRRwPvxCLRewBwotFHInRD79AAgHYCcEPiPUAAACLTSAB0TtNFA+P5wAAAItNIAHBO00YD4/ZAAAAQA+vRRSLTfDHReABAAAAAdCJRdyLRSCJRdgxwDl98A9Mz4lNuItN4DtNIH1e"
+        b .= "i03YA00Mx0XkAQAAAIlNxItN3ANNEIlNvItN5ItVxA+2FAqJVcCLVbwPthQKi03AKdGJyvfaD0nKg0XkBAHIi03kOU0gf9KLTcgBTdiLTdQBTdw5Rbh8BoNF4ATrmjlF8H4ei03oi1XsKcqJ2SnxD6/SD6/JAcqD+hB+JYt98OsgOcd+J4tN"
+        b .= "6ItV7CnKidkp8Q+v0g+vyQHKg/oRD0346wuJRfCLReyJ3olF6P9F7OnZ/v//Q+m5/v//i0UguwQAAACNSAKJyJn3+4td6InBD6/Ii0UoiRiJcASFyXUFuQEAAACLRfCLdSiZ9/mJRgi45wMAAIH/////f3QFifiZ9/mLdSiJRgyBffD///9/"
+        b .= "D5XA6ZkCAACD+AN1STH2Mck7TSB9Not9EDHAAfeJffCLfRyLXQwPv1cCAcMPvz8Byg+vVRQB04oUO4t98IgUB0A5RSB12kEDdSDrxbgBAAAA6U4CAACLRSQx0sdF0MC98P+LQBCJRcSLRSSLQBSJRbyLRSSLQBiJRbiLRSiJUAiJUAyJUASJ"
+        b .= "EItFJItACIlF6GtFIAaJRcCLRRSD6AKJRbCLRSSLfeg5eAwPjOcBAACLRSSLAIlF7ItFJItd7DlYBA+MxQEAAItFHIlF8DHAiUXgiUXkiUXIiUXMiUXUi0UYg+gCiUW0i0XUO0UgD41BAQAAi0Xwi3XoD78Qi0XsAcKLRfAPv0ACAfCD+gEP"
+        b .= "jhUBAACD+AEPjgwBAAA5VbAPjgMBAAA5RbQPjvoAAACLdfCLffAPv04ID79fCo00EYl13It93I00Awn3D4jYAAAAidcpz4nBKdmJ+4l92AnLD4jDAAAAOX3cifsPTV3cO10UD42xAAAAOc6Jyw9N3jtdGA+NoQAAAItd8A+vRRQPv3sGD699"
+        b .= "FAHQD79TBANFEA+2GAHXD7YUODjaD0LT998PtgQ4OcIPTcIPr3UUD69NFInHi0XcA0UQD7YcMItF2ANFEIN9uAAPtgwIdBSLRdS+DgAAAJn3/kiD+AIPQ8vrBTnZD0zL/0XkKc85fbx/Bf9FzOsD/0XguOz///85xw9M+Lg8AAAAOccPT/iL"
+        b .= "ReABfcgBwDtFIH9Z/0XUg0XwDOmz/v//i0XgAcA7RSB/Q2tF5AqLdcA58Hw4aUXM6AMAAJn3feSJwWtFyAqZ933ka9FkAcI5VdB9GYt9KItd7IlV0Ikfif6LfeiJTgiJfgSJRgyLfcQBfezpLP7//4t1xAF16OkK/v//gX3Qwb3w/w+dwA+2"
+        b .= "wIPERFteX13D"
+    }
+    len := 0
+    DllCall("crypt32\CryptStringToBinaryW", "WStr", b, "UInt", 0, "UInt", 1, "Ptr", 0, "UInt*", len, "Ptr", 0, "Ptr", 0)
+    mem := DllCall("VirtualAlloc", "Ptr", 0, "UPtr", len, "UInt", 0x3000, "UInt", 0x40, "Ptr")
+    if (!mem || !DllCall("crypt32\CryptStringToBinaryW", "WStr", b, "UInt", 0, "UInt", 1, "Ptr", mem, "UInt*", len, "Ptr", 0, "Ptr", 0))
+        return 0
+    return p := mem
+}
+
+; screen offset from the middle (pixels, down = +) <-> ground position seen from the player.
+; D = camera distance. Roblox: 70 degree view, and 80 degrees is the furthest it can look down.
+NavF() {
+    static k := 1.42814800674211                        ; 1 / tan(35)
+    return A_ScreenHeight / 2 * k
+}
+
+NavToGround(dx, dy, D, ByRef gx, ByRef gy) {
+    static c := 0.17364817766693, s := 0.984807753012208
+    F := NavF()
+    gy := -dy * D / (F * s + dy * c)
+    gx := dx * (D + gy * c) / F
+}
+
+NavToScreen(gx, gy, D, ByRef dx, ByRef dy) {
+    static c := 0.17364817766693, s := 0.984807753012208
+    F := NavF(), q := D + gy * c
+    dx := F * gx / q, dy := -F * gy * s / q
+}
+
+; the 56 outline points of the square when its middle is at screen offset u,v (side = its size in pixels)
+NavOutline(ByRef buf, side, ang, u, v) {
+    static T := [0.03, 0.1, 0.17, 0.24, 0.31, 0.38, 0.45, 0.55, 0.62, 0.69, 0.76, 0.83, 0.9, 0.97]
+        , E := [[-0.5, 0.5, 1, 0], [0.5, 0.5, 0, -1], [0.5, -0.5, -1, 0], [-0.5, -0.5, 0, 1]]
+    D := NavF() / side
+    NavToGround(u, v, D, X0, Y0)
+    ca := Cos(ang), sa := Sin(ang), w := Max(3, Round(side * 0.05)), i := 0
+    VarSetCapacity(buf, 56 * 12, 0)
+    for k, q in E {
+        hz := (k = 1 || k = 3)
+        for _, t0 in T {
+            a := q[1] + q[3] * t0, b := q[2] + q[4] * t0
+            NavToScreen(X0 + ca * a - sa * b, Y0 + sa * a + ca * b, D, x, y)
+            NumPut(Round(x - u), buf, i, "Short"), NumPut(Round(y - v), buf, i + 2, "Short")
+            NumPut(hz ? 0 : 1, buf, i + 4, "Short"), NumPut(hz ? 1 : 0, buf, i + 6, "Short")
+            NumPut(hz ? 0 : w, buf, i + 8, "Short"), NumPut(hz ? w : 0, buf, i + 10, "Short")
+            i += 12
+        }
+    }
+}
+
+; copies part of the screen as 8-bit brightness: {x, y, w, h, g}
+NavGrab(x, y, w, h) {
+    static gray, size := 0
+    x := Round(x), y := Round(y), w := Round(w), h := Round(h)
+    if (x < 0)
+        w += x, x := 0
+    if (y < 0)
+        h += y, y := 0
+    w := Min(w, A_ScreenWidth - x), h := Min(h, A_ScreenHeight - y)
+    if (w < 20 || h < 20)
+        return ""
+    if (w * h > size)
+        size := w * h, VarSetCapacity(gray, size, 0)
+    hdcS := ScrDC(), hdcM := DllCall("CreateCompatibleDC", "Ptr", hdcS, "Ptr")
+    VarSetCapacity(bi, 40, 0), bits := 0
+    NumPut(40, bi, 0, "UInt"), NumPut(w, bi, 4, "Int"), NumPut(-h, bi, 8, "Int"), NumPut(1, bi, 12, "UShort"), NumPut(32, bi, 14, "UShort")
+    hbm := DllCall("CreateDIBSection", "Ptr", hdcM, "Ptr", &bi, "UInt", 0, "Ptr*", bits, "Ptr", 0, "UInt", 0, "Ptr")
+    obm := DllCall("SelectObject", "Ptr", hdcM, "Ptr", hbm, "Ptr")
+    DllCall("BitBlt", "Ptr", hdcM, "Int", 0, "Int", 0, "Int", w, "Int", h, "Ptr", hdcS, "Int", x, "Int", y, "UInt", 0x00CC0020)
+    if (bits)
+        DllCall(NavCode(), "Int", 0, "Ptr", bits, "Ptr", &gray, "Int", w, "Int", h, "Ptr", 0, "Int", 0, "Ptr", 0, "Ptr", 0, "Cdecl Int")
+    DllCall("SelectObject", "Ptr", hdcM, "Ptr", obm), DllCall("DeleteObject", "Ptr", hbm)
+    DllCall("DeleteDC", "Ptr", hdcM), ScrFree(hdcS)
+    return bits ? {x: x, y: y, w: w, h: h, g: &gray} : ""
+}
+
+; slides the outline over a window of screen offsets; returns the score (share of the outline seen, 0-1000)
+NavMatch(img, ByRef outline, u0, u1, v0, v1, step, ByRef u, ByRef v, ByRef sum, inner := 0) {
+    ox := A_ScreenWidth / 2 - img.x, oy := A_ScreenHeight / 2 - img.y
+    VarSetCapacity(win, 28, 0), VarSetCapacity(out, 16, 0)
+    for i, n in [Round(u0 + ox), Round(u1 + ox), Round(v0 + oy), Round(v1 + oy), step, 6, inner]
+        NumPut(n, win, (i - 1) * 4, "Int")
+    ok := DllCall(NavCode(), "Int", 1, "Ptr", 0, "Ptr", img.g, "Int", img.w, "Int", img.h, "Ptr", &outline, "Int", 56, "Ptr", &win, "Ptr", &out, "Cdecl Int")
+    u := NumGet(out, 0, "Int") - ox, v := NumGet(out, 4, "Int") - oy, sum := NumGet(out, 12, "Int")
+    return ok ? NumGet(out, 8, "Int") : 0
+}
+
+; First look, standing somewhere on the square: finds its place, size (zoom) and slant.
+; Returns {side, ang, D, x, y, u, v, score} (x, y = where the player is on the map) or "".
+; inner = 1: snow. Bright snow right next to the white outline hides it, so there the outline only has to be
+; brighter than the dark inside of the square; that needs a nearly perfect match to count.
+NavFindSquare() {
+    S := NavFindSquare_(0)
+    if (IsObject(S) && S.score >= 900)
+        return S
+    q := NavFindSquare_(1)
+    return IsObject(q) ? q : S
+}
+
+NavFindSquare_(inner) {
+    k := A_ScreenHeight / 1440
+    img := NavGrab(A_ScreenWidth / 2 - 190 * k, A_ScreenHeight / 2 - 190 * k, 380 * k, 380 * k)
+    if (!IsObject(img))
+        return ""
+    best := {t: 0}
+    Loop, 40                                            ; size 44 ... 142 px (on a 1440p screen)
+    {
+        side := (41.5 + 2.5 * A_Index) * k, rr := side * 0.62
+        Loop, 6
+        {
+            ang := -0.12 + 0.03 * A_Index
+            NavOutline(ol, side, ang, 0, 0)
+            sc := NavMatch(img, ol, -rr, rr, -rr, rr, 2, u, v, sm, inner)
+            if (sc * 10 + sm > best.t)
+                best := {t: sc * 10 + sm, side: side, ang: ang, u: u, v: v, score: sc}
+        }
+    }
+    if (!best.t)
+        return ""
+    b0 := best
+    Loop, 9                                             ; fine tuning
+    {
+        side := b0.side + (A_Index - 5) * 0.6 * k
+        Loop, 7
+        {
+            ang := b0.ang + (A_Index - 4) * 0.01
+            NavOutline(ol, side, ang, b0.u, b0.v)
+            sc := NavMatch(img, ol, b0.u - 4, b0.u + 4, b0.v - 4, b0.v + 4, 1, u, v, sm, inner)
+            if (sc * 10 + sm > best.t)
+                best := {t: sc * 10 + sm, side: side, ang: ang, u: u, v: v, score: sc}
+        }
+    }
+    if (best.score < (inner ? 900 : 680))
+        return ""
+    best.inner := inner
+    if (inner)                                          ; this way it measures the dark part, slightly smaller
+        best.side *= 1.035
+    ; zoomed out all the way the square is always 60 px (at 1440p). One look can be off by a pixel, which adds up
+    ; to a wrong position far away at the shop, so a near match gets the exact size
+    if (Abs(best.side / k - 59.4) < 2.6)
+        best.side := 60 * k
+    best.D := NavF() / best.side
+    NavPlace(best)
+    return best
+}
+
+; square on screen -> player on the map
+NavPlace(S) {
+    NavToGround(S.u, S.v, S.D, X, Y)
+    ca := Cos(S.ang), sa := Sin(S.ang)
+    S.x := -(ca * X + sa * Y), S.y := -(-sa * X + ca * Y)
+}
+
+; Next look while walking: searches "reach" pixels around where the square should be now.
+NavTrack(S, reach, ms := 0) {
+    ox := S.x, oy := S.y, ou := S.u, ov := S.v, os := S.score
+    k := A_ScreenHeight / 1440
+    ca := Cos(S.ang), sa := Sin(S.ang)
+    NavToScreen(-(ca * S.x - sa * S.y), -(sa * S.x + ca * S.y), S.D, u, v)
+    h := S.side * 0.75 + reach
+    img := NavGrab(A_ScreenWidth / 2 + u - h, A_ScreenHeight / 2 + v - h, 2 * h, 2 * h)
+    if (!IsObject(img))
+        return false
+    NavOutline(ol, S.inner ? S.side / 1.035 : S.side, S.ang, u, v)
+    step := (reach > 30 * k) ? 2 : 1
+    sc := NavMatch(img, ol, u - reach, u + reach, v - reach, v + reach, step, nu, nv, sm, S.inner)
+    if (sc < 600)
+        return false
+    if (step = 2)
+        sc := NavMatch(img, ol, nu - 2, nu + 2, nv - 2, nv + 2, 1, nu, nv, sm, S.inner)
+    S.u := nu, S.v := nv, S.score := sc
+    NavPlace(S)
+    ; a half-hidden square can be mixed up with other bright edges near the shop: a weak match only counts
+    ; when it is where the player can really be by now
+    if (ms && sc < 850 && Sqrt((S.x - ox) ** 2 + (S.y - oy) ** 2) > 0.08 + ms * 0.0022) {
+        S.x := ox, S.y := oy, S.u := ou, S.v := ov, S.score := os
+        return false
+    }
+    return true
+}
+
+; ---------- backup: following the ground texture ----------
+; Remembers a patch of ground ahead of the player (NavGroundKey) and measures how far it has moved on
+; screen (NavGroundStep). A new patch is taken after some distance, so errors stay small.
+NavGroundKey(S) {
+    global NavGK
+    static last := 0
+    if (IsObject(NavGK) && A_TickCount - last < 90)
+        return
+    k := A_ScreenHeight / 1440, n := Round(168 * k)
+    img := NavGrab(A_ScreenWidth / 2 - n / 2, A_ScreenHeight / 2 - 60 * k - n, n + 2, n + 2)
+    if (IsObject(img) && img.w >= n && img.h >= n)
+        NavKeep(S, img, img.x, img.y, n), last := A_TickCount
+}
+
+; keeps the n x n patch of img whose top-left corner is at screen position sx, sy
+NavKeep(S, img, sx, sy, n) {
+    global NavGK
+    static pic
+    VarSetCapacity(pic, n * n + 16, 0), VarSetCapacity(o, 4, 0)
+    NumPut(sx - img.x, o, 0, "Short"), NumPut(sy - img.y, o, 2, "Short")
+    DllCall(NavCode(), "Int", 3, "Ptr", img.g, "Ptr", &pic, "Int", img.w, "Int", img.h, "Ptr", &o, "Int", n, "Ptr", 0, "Ptr", 0, "Cdecl Int")
+    NavGK := {p: &pic, n: n, sx: sx, sy: sy, x: S.x, y: S.y}
+}
+
+NavGroundStep(S) {
+    global NavGK
+    K0 := NavGK
+    if (!IsObject(K0))
+        return false
+    k := A_ScreenHeight / 1440, rr := Round(56 * k), n := K0.n
+    img := NavGrab(K0.sx - rr, K0.sy - rr, n + 2 * rr, n + 2 * rr)
+    if (!IsObject(img))
+        return false
+    VarSetCapacity(o, 4, 0), NumPut(K0.sx - img.x, o, 0, "Short"), NumPut(K0.sy - img.y, o, 2, "Short")
+    VarSetCapacity(win, 24, 0), VarSetCapacity(out, 16, 0)
+    NumPut(-rr, win, 0, "Int"), NumPut(rr, win, 4, "Int"), NumPut(-rr, win, 8, "Int"), NumPut(rr, win, 12, "Int")
+    if (!DllCall(NavCode(), "Int", 2, "Ptr", K0.p, "Ptr", img.g, "Int", img.w, "Int", img.h, "Ptr", &o, "Int", n, "Ptr", &win, "Ptr", &out, "Cdecl Int"))
+        return false
+    mx := NumGet(out, 0, "Int"), my := NumGet(out, 4, "Int"), er := NumGet(out, 8, "Int"), er2 := NumGet(out, 12, "Int")
+    if (er * 10 > er2 * 8 && er2 - er < 3)                ; no clear match (plain ground)
+        return false
+    u := K0.sx + n / 2 - A_ScreenWidth / 2, v := K0.sy + n / 2 - A_ScreenHeight / 2
+    NavToGround(u, v, S.D, x0, y0), NavToGround(u + mx, v + my, S.D, x1, y1)
+    ca := Cos(S.ang), sa := Sin(S.ang), X := x0 - x1, Y := y0 - y1
+    S.x := K0.x + ca * X + sa * Y, S.y := K0.y - sa * X + ca * Y
+    if (Abs(mx) > 24 * k || Abs(my) > 24 * k)
+        NavKeep(S, img, K0.sx, K0.sy, n)             ; same picture, so nothing is lost in between
+    return true
+}
+
+; ---------- walking ----------
+; holds exactly these movement keys ("" = none), e.g. "wa"
+NavKeys(want) {
+    static cur := ""
+    if (want == cur)
+        return
+    EnsureRoblox()
+    SetKeyDelay, -1
+    for _, k in ["w", "a", "s", "d"] {
+        if (InStr(cur, k) && !InStr(want, k))
+            Send, {%k% up}
+        else if (!InStr(cur, k) && InStr(want, k))
+            Send, {%k% down}
+    }
+    SetKeyDelay, 30, 30
+    cur := want
+}
+
+; best of the 8 walking directions towards dx, dy (map) that does not lead into a no-go zone
+NavDir(S, dx, dy, ahead := 0.1) {
+    static dirs := [["w", 0, 1], ["wd", 0.7071, 0.7071], ["d", 1, 0], ["sd", 0.7071, -0.7071], ["s", 0, -1], ["sa", -0.7071, -0.7071], ["a", -1, 0], ["wa", -0.7071, 0.7071]]
+    len := Sqrt(dx * dx + dy * dy)
+    if (len < 0.001)
+        return ""
+    ca := Cos(S.ang), sa := Sin(S.ang), best := "", bv := 0.3
+    here := NavForbidden(S.x, S.y, 0)
+    for _, q in dirs {
+        mx := ca * q[2] + sa * q[3], my := -sa * q[2] + ca * q[3]       ; key direction -> map direction
+        v := (mx * dx + my * dy) / len
+        if (v > bv && (here || !(NavForbidden(S.x + mx * ahead, S.y + my * ahead) || NavForbidden(S.x + mx * ahead / 2, S.y + my * ahead / 2))))
+            bv := v, best := q[1]
+    }
+    return best
+}
+
+; Walks the route. Returns "ok" or what went wrong. Everything goes to logFile.
+NavWalk(logFile) {
+    global stopRequested, NavGK, paused, running, PlayerName
+    P := NavRoute(), G := NavGoal(), n := P.Length(), NavGK := ""
+    NavKeys("")
+    S := "", t0 := A_TickCount
+    while (!IsObject(S) && A_TickCount - t0 < 8000) {
+        if (stopRequested)
+            return "stopped"
+        S := NavFindSquare()
+        if (!IsObject(S)) {
+            if (IsObject(ShopFindX()))                  ; the crate menu is (still) open: it hides everything
+                return "the crate menu was open"
+            Sleep, 300
+        }
+    }
+    if (!IsObject(S)) {
+        try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_nosquare.png", 0.5)
+        return "could not find the white spawn square around the player"
+    }
+    NavLog(logFile, "square found: " Round(S.score / 10) "% of its outline" (S.inner ? " (bright ground)" : "") ", size " Round(S.side, 1) " px, slant " Round(S.ang * 57.3, 1) " deg, player at " Round(S.x, 2) ", " Round(S.y, 2))
+    seg := 1, t0 := A_TickCount, seenT := t0, speed := 0, keys := "", keyT := t0
+    markX := S.x, markY := S.y, markT := t0, tries := 0, logT := 0, spX := S.x, spY := S.y, spT := t0, byGround := false
+    res := "", dGoal := 99, taps := 0, tapT := 0, lookT := 0, opened := false
+    while (res = "") {
+        if (stopRequested) {
+            res := "stopped"
+            break
+        }
+        if (paused) {
+            NavKeys(""), keys := "", hold := A_TickCount
+            while (paused && !stopRequested)
+                Sleep, 50
+            hold := A_TickCount - hold, t0 += hold, seenT += hold, markT += hold, spT += hold
+            continue
+        }
+        now := A_TickCount
+        if (now - t0 > 60000) {
+            res := "took longer than 60 seconds"
+            break
+        }
+        ; --- E was pressed on the way: is the crate menu there? ---
+        if (taps && now - lookT > 110) {
+            lookT := now
+            if (IsObject(ShopFindX())) {
+                opened := true, res := "ok"
+                break
+            }
+        }
+        ; --- where am I ---
+        reach := Min(90, 22 + (now - seenT) * 0.12) * A_ScreenHeight / 1440
+        if (NavTrack(S, reach, Max(1, now - seenT))) {
+            seenT := A_TickCount, byGround := false
+            NavGroundKey(S)
+        } else if (NavGroundStep(S)) {              ; square hidden or off screen: follow the ground instead
+            seenT := A_TickCount
+            if (!byGround)
+                NavLog(logFile, "spawn square out of view at " Round(S.x, 2) ", " Round(S.y, 2) " - following the ground texture")
+            byGround := true, S.score := 0
+        } else {
+            if (now - seenT > (taps ? 90 : 350))        ; (after E: the camera swings to the counter, let go of the keys)
+                NavKeys(""), keys := ""
+            if (running && PlayerName != "" && now - seenT > 350 && CutsceneUp()) {
+                hold := A_TickCount                     ; a rare block cutscene hides the map: read it and wait
+                while (!stopRequested && A_TickCount - hold < 30000 && CutsceneUp())
+                    ShopWait(400)
+                hold := A_TickCount - hold, t0 += hold, seenT += hold, markT += hold, spT += hold
+                continue
+            }
+            if (now - seenT > 1500 && Sqrt((G[1] - S.x) ** 2 + (G[2] - S.y) ** 2) < 0.6) {
+                NavLog(logFile, "map out of view, but next to the shop already")
+                res := "ok"
+                break
+            }
+            if (now - seenT > 4000) {
+                res := "lost sight of the spawn square at " Round(S.x, 2) ", " Round(S.y, 2)
+                break
+            }
+            Sleep, 20
+            markT := now
+            continue
+        }
+        ; --- where on the route: nearest point from here on, never backwards ---
+        bd := 99, bi := seg, bt := 0
+        i := seg
+        while (i < n && i <= seg + 2) {
+            a := P[i], b := P[i + 1], ex := b[1] - a[1], ey := b[2] - a[2]
+            t := ((S.x - a[1]) * ex + (S.y - a[2]) * ey) / (ex * ex + ey * ey), t := (t < 0) ? 0 : ((t > 1) ? 1 : t)
+            d := Sqrt((S.x - a[1] - ex * t) ** 2 + (S.y - a[2] - ey * t) ** 2)
+            if (d < bd - 0.001)
+                bd := d, bi := i, bt := t
+            i++
+        }
+        if (bi > seg && bd < 0.2)
+            seg := bi
+        else if (bi > seg)
+            bi := seg, a := P[seg], b := P[seg + 1], ex := b[1] - a[1], ey := b[2] - a[2], t := ((S.x - a[1]) * ex + (S.y - a[2]) * ey) / (ex * ex + ey * ey), bt := (t < 0) ? 0 : ((t > 1) ? 1 : t)
+        ; --- aim a little ahead of that point ---
+        left := (bd > 0.25) ? 0.05 : 0.13 + Min(0.1, speed * 45), i := bi, t := bt
+        Loop
+        {
+            a := P[i], b := P[i + 1], ex := b[1] - a[1], ey := b[2] - a[2], l := Sqrt(ex * ex + ey * ey)
+            if (left <= l * (1 - t) || i = n - 1) {
+                t := Min(1, t + left / l)
+                break
+            }
+            left -= l * (1 - t), i++, t := 0
+        }
+        ax := a[1] + ex * t, ay := a[2] + ey * t
+        E := P[n], dEnd := Sqrt((E[1] - S.x) ** 2 + (E[2] - S.y) ** 2), dGoal := Sqrt((G[1] - S.x) ** 2 + (G[2] - S.y) ** 2)
+        if (now - logT > 400) {
+            logT := now
+            NavLog(logFile, Round((now - t0) / 1000, 1) "s  at " Round(S.x, 2) ", " Round(S.y, 2) "  off route " Round(bd, 2) "  keys " (keys = "" ? "-" : keys) (byGround ? "  by ground" : "  seen " Round(S.score / 10) "%"))
+        }
+        if (dEnd < 0.1 || (bi = n - 1 && bt > 0.97) || S.x < -3) {     ; at the counter: never any further
+            res := "ok"
+            break
+        }
+        ; --- close to the shop: keep tapping E while walking up to it ---
+        if (dGoal < 1.05 && now - seenT < 60 && now - tapT > 230) {
+            if (!taps)
+                NavLog(logFile, "tapping E from " Round(S.x, 2) ", " Round(S.y, 2) " on")
+            taps++, tapT := now
+            KeySend("e")
+        }
+        ; --- stuck? (a player or a lamp in the way) ---
+        if (Sqrt((S.x - markX) ** 2 + (S.y - markY) ** 2) > 0.08)
+            markX := S.x, markY := S.y, markT := now
+        else if (now - markT > 600 && keys != "") {
+            if (dGoal < 0.42) {                        ; against the counter, close enough
+                res := "ok"
+                break
+            }
+            tries++
+            NavLog(logFile, "blocked at " Round(S.x, 2) ", " Round(S.y, 2) " - jumping (try " tries ")")
+            if (tries > 6) {
+                res := "blocked at " Round(S.x, 2) ", " Round(S.y, 2)
+                break
+            }
+            Send, {Space down}
+            Sleep, 60
+            Send, {Space up}
+            nearL := ""
+            for _, lp in NavLamps()
+                if ((S.x - lp[1]) ** 2 + (S.y - lp[2]) ** 2 < 0.04)
+                    nearL := lp
+            if (IsObject(nearL) && Mod(tries, 3)) {     ; a lamp: step away from it
+                q := NavDir(S, S.x - nearL[1], S.y - nearL[2])
+                if (q != "") {
+                    NavKeys(q)
+                    Sleep, 130
+                }
+            } else if (tries > 1) {                     ; something else: step aside, left and right in turn
+                q := NavDir(S, Mod(tries, 2) ? -(ay - S.y) : (ay - S.y), Mod(tries, 2) ? (ax - S.x) : -(ax - S.x))
+                if (q != "") {
+                    NavKeys(q)
+                    Sleep, 250
+                }
+            }
+            markT := A_TickCount
+        }
+        ; --- walk ---
+        ahead := 0.06 + speed * 70
+        keys := NavDir(S, ax - S.x, ay - S.y, ahead)
+        if (keys = "")
+            keys := NavDir(S, P[bi + 1][1] - S.x, P[bi + 1][2] - S.y, ahead / 2)
+        if (now - spT > 500) {
+            v := Sqrt((S.x - spX) ** 2 + (S.y - spY) ** 2) / (now - spT)
+            speed := Max(v, speed * 0.9), spX := S.x, spY := S.y, spT := now
+        }
+        NavKeys(keys)
+        Sleep, 12
+    }
+    NavKeys("")
+    if (res = "ok" && !opened)                          ; standing at the counter: a few more taps
+        opened := NavTapE()
+    if (opened)
+        NavLog(logFile, "crate menu open after " taps " taps on the way")
+    NavLog(logFile, "result: " res "  (at " Round(S.x, 2) ", " Round(S.y, 2) ", " Round((A_TickCount - t0) / 1000, 1) " s)")
+    return res
+}
+
+; taps E while standing still until the crate menu shows (it needs about half a second to slide in)
+NavTapE() {
+    global stopRequested
+    Loop, 3
+    {
+        t0 := A_TickCount
+        while (A_TickCount - t0 < 650) {
+            if (stopRequested)
+                return false
+            if (IsObject(ShopFindX()))
+                return true
+            Sleep, 80
+        }
+        KeySend("e")
+    }
+    return false
+}
+
+NavLog(f, text) {
+    try FileAppend, % text "`r`n", %f%
+}
+
+; ---------- "Walk to the crate shop" button (Tests tab) ----------
+NavTestLabel:
+    if (running || NavBusy)
+        return
+    NavBusy := true, stopRequested := false, restartReq := false, paused := false
+    ApplyCapture()
+    JS("setButtons", 1, 0)
+    navLogF := A_ScriptDir "\BMR_walktest.txt"
+    try FileDelete, %navLogF%
+    NavLog(navLogF, "BMR walk test  " A_Now "  screen " A_ScreenWidth "x" A_ScreenHeight)
+    MoveOutOfTheWay()
+    WinActivate, ahk_exe RobloxPlayerBeta.exe
+    Sleep, 500
+    navRes := "", navOpen := false
+    try {
+        ResetAndAim()
+        navRes := NavWalk(navLogF)
+    } catch navErr
+        navRes := IsObject(navErr) ? "error: " navErr.Message " (line " navErr.Line ")" : navErr
+    NavKeys("")
+    ReleaseKeys()
+    if (navRes = "ok") {
+        try navOpen := ShopOpen(navLogF)
+        Sleep, 900
+    }
+    ; a picture of where it ended up, for checking
+    try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_walk.png", 0.5)
+    NavLog(navLogF, (navRes = "ok") ? (navOpen ? "arrived, crate menu open" : "arrived, but E did not open the menu") : "did not arrive: " navRes)
+    JS("toast", (navRes = "ok") ? (navOpen ? "Walk test: the crate shop is open" : "Walk test: arrived, but E did not open the shop") : "Walk test: " navRes, (navRes = "ok") ? 0 : 1)
+    NavBusy := false
+    RefreshButtons()
+return
+
+UI_WalkTest() {
+    global running, NavBusy
+    if (running || NavBusy)
+        return "Stop the macro first"
+    SetTimer, NavTestLabel, -10
+    return ""
+}
+; ------------------------------ CRATE SHOP: BUYING CRATES AND CLAIMING WORKERS ------------------------------
+; The shop also sells things for Robux, so a click only ever happens on the wide green button in the right
+; panel, and only when it is certain what that button is:
+;   Buy    = wide green + the blue gem inside it + a crate name that was picked in the Crates tab
+;   Claim  = wide green + no gem inside it + the words "Claim" / "Ready" in the panel
+; Pink, blue, grey and small green buttons are never clicked.
+; Positions are measured at 2560x1440 and scaled by R: the panel and the red X from the right edge,
+; the page number from the bottom centre.
+
+ShopTypeList() {
+    return ["Common", "Uncommon", "Rare", "Epic", "Legendary", "Mythical"]
+}
+
+WorkerTypeList() {
+    return ["Rare", "Epic", "Legendary", "Mythic", "Godly"]
+}
+
+LoadShop() {
+    global
+    local k, v
+    IniRead, v, %iniFile%, Shop, worker_msg, 1
+    ShopMsg := (v = 0) ? 0 : 1
+    for _, k in ShopTypeList() {
+        IniRead, v, %iniFile%, Shop, buy_%k%, 0
+        ShopBuy[k] := (v = 1) ? 1 : 0
+    }
+    IniRead, v, %iniFile%, Shop, auto, -1              ; never set: on as soon as a crate is picked
+    ShopAuto := (v = -1) ? (ShopPicked() ? 1 : 0) : ((v = 1) ? 1 : 0)
+    for _, k in WorkerTypeList() {
+        IniRead, v, %iniFile%, Shop, ping_%k%, 0
+        WorkerPing[k] := (v = 1) ? 1 : 0
+    }
+    IniRead, lifeBought, %iniFile%, Stats, bought, 0
+    lifeBought += 0
+}
+
+UI_SetShop(kind, key, val) {
+    global ShopAuto, ShopMsg, ShopBuy, WorkerPing, ShopNextAt, ShopTries, iniFile
+    val := val ? 1 : 0
+    if (kind = "auto")
+        ShopAuto := val, name := "auto"
+    else if (kind = "msg")
+        ShopMsg := val, name := "worker_msg"
+    else if (kind = "buy" && ShopBuy.HasKey(key))
+        ShopBuy[key] := val, name := "buy_" key
+    else if (kind = "ping" && WorkerPing.HasKey(key))
+        WorkerPing[key] := val, name := "ping_" key
+    else
+        return
+    IniWrite, %val%, %iniFile%, Shop, %name%
+    if (val && (kind = "auto" || kind = "buy"))      ; a new choice: visit the shop again soon
+        ShopNextAt := ShopNextRestock(), ShopTries := 0
+}
+
+ShopJson() {
+    global ShopAuto, ShopMsg, ShopBuy, WorkerPing
+    b := "", p := ""
+    for _, k in ShopTypeList()
+        b .= (b = "" ? "" : ",") """" k """:" (ShopBuy[k] ? 1 : 0)
+    for _, k in WorkerTypeList()
+        p .= (p = "" ? "" : ",") """" k """:" (WorkerPing[k] ? 1 : 0)
+    return "{""auto"":" (ShopAuto ? 1 : 0) ",""msg"":" (ShopMsg ? 1 : 0) ",""buy"":{" b "},""ping"":{" p "}}"
+}
+
+; true when it is time to visit the shop: at every restock (never just because Start was pressed)
+ShopDue() {
+    global ShopAuto, ShopNow, ShopNextAt
+    return ShopAuto && !ShopNow && UnixNow() >= ShopNextAt && ShopPicked()
+}
+
+ShopPicked() {
+    global ShopBuy
+    for _, v in ShopBuy
+        if (v)
+            return true
+    return false
+}
+
+; the shop restocks every 10 minutes, exactly at XX:00, XX:10, XX:20 ... (UTC seconds of the next one)
+ShopNextRestock() {
+    t := UnixNow()
+    return t - Mod(t, 600) + 600
+}
+
+; one line for the Crates tab: what happens next, or why nothing happens
+ShopStatus() {
+    global ShopAuto, ShopNow, ShopNextAt, running, paused
+    if (!ShopAuto)
+        return "Off: BMR will not go to the shop"
+    if (!ShopPicked())
+        return "Pick at least one crate below"
+    if (!running)
+        return "Goes at every restock (XX:X0) while running"
+    if (ShopNow)
+        return "On a shop trip now"
+    if (paused)
+        return "Paused"
+    left := ShopNextAt - UnixNow()
+    return (left <= 0) ? "Going to the shop" : "Next trip in " Format("{:d}:{:02d}", left // 60, Mod(left, 60))
+}
+
+; one whole trip: reset, walk there, zoom in, open the menu, check all crates, buy, claim, close.
+; If it misses the shop or the menu does not open (again), the whole trip is repeated.
+ShopTrip() {
+    global ShopNow, ShopNextAt, ShopTries, CycleStart, CurBiome, BName, restartReq
+    static cut := 0
+    logF := A_ScriptDir "\BMR_shop.txt"
+    sz := 0
+    try FileGetSize, sz, %logF%                       ; (missing on the first trip)
+    if (sz > 300000)
+        try FileDelete, %logF%
+    nextOne := ShopNextRestock(), ShopNow := true, res := "", sum := "", biome0 := CurBiome
+    NavLog(logF, "`r`n=== " A_Now "  trip to the crate shop" (ShopTries ? ", retry " ShopTries : "") ", screen " A_ScreenWidth "x" A_ScreenHeight ", biome " BName[CurBiome])
+    JS("toast", ShopTries ? "Missed the crate shop - trying again" : "Going to the crate shop")
+    try {
+        CycleStart := A_TickCount
+        ResetAndAim()
+        res := NavWalk(logF)
+        if (res = "stopped")
+            throw "stopped"
+        if (res = "ok") {
+            res := ShopOpen(logF) ? ShopVisit(false, logF, sum) : "missed the shop: E did not open the menu"
+        }
+    } catch e {
+        if (!IsObject(e))
+            throw e
+        res := "error: " e.Message " (line " e.Line ")"
+    } finally {
+        ShopNow := false
+        NavKeys("")
+        ReleaseKeys()
+        CycleStart := A_TickCount
+    }
+    NavLog(logF, "trip result: " res)
+    if (res = "ok")
+        ShopNextAt := nextOne, ShopTries := 0, cut := 0
+    else if ((InStr(res, "interrupted") || CurBiome != biome0 || restartReq) && cut < 6) {
+        cut++                                          ; a biome came in between: start over, not a failed try
+        DebugLog("crate shop trip " res " - starting the crate check again")
+        return
+    } else {
+        ShopTries++
+        DebugLog("crate shop try " ShopTries " failed: " res)
+        if (ShopTries >= 5) {                          ; five tries per restock, then back to collecting
+            ShopNextAt := nextOne, ShopTries := 0, cut := 0
+            JS("toast", "Crate shop: gave up until the next restock", 1)
+        }
+        return
+    }
+    JS("toast", "Crate shop: " sum)
+}
+
+; brings the camera closer to the player, once, when standing at the shop (the next reset zooms out again).
+; Five steps: close, but far from first person, which would lock the mouse.
+ShopZoomIn() {
+    MouseMove, % A_ScreenWidth // 2, % A_ScreenHeight // 2, 0
+    Sleep, 50
+    KeySend("{WheelUp 5}")
+    Sleep, 600
+}
+
+; a wait that still obeys Stop and Pause, and keeps an eye out for rare block cutscenes
+ShopWait(ms) {
+    global stopRequested, paused, running, PlayerName, RarePend
+    static tCut := 0
+    endT := A_TickCount + ms
+    Loop
+    {
+        if (stopRequested)
+            throw "stopped"
+        if (paused) {
+            left := endT - A_TickCount
+            while (paused && !stopRequested)
+                Sleep, 50
+            endT := A_TickCount + ((left > 0) ? left : 0)
+            continue
+        }
+        LinkCheck()
+        if (running && PlayerName != "" && A_TickCount - tCut > 350) {
+            tCut := A_TickCount
+            try {
+                if (CutsceneUp() || IsObject(RarePend))
+                    RareScan()
+            }
+        }
+        left := endT - A_TickCount
+        if (left <= 0)
+            return
+        Sleep, % (left > 40) ? 40 : left
+    }
+}
+
+; ---------- LOOKING AT THE SHOP ----------
+; copies a piece of the screen into buf (4 bytes per pixel)
+ShopGrab(x, y, w, h, ByRef buf) {
+    x := Round(x), y := Round(y), w := Round(w), h := Round(h)
+    w := Min(w, A_ScreenWidth - x), h := Min(h, A_ScreenHeight - y)      ; rounding may put it a pixel over the edge
+    if (x < 0 || y < 0 || w < 1 || h < 1)
+        return ""
+    hdcS := ScrDC(), hdcM := DllCall("CreateCompatibleDC", "Ptr", hdcS, "Ptr")
+    VarSetCapacity(bi, 40, 0), bits := 0
+    NumPut(40, bi, 0, "UInt"), NumPut(w, bi, 4, "Int"), NumPut(-h, bi, 8, "Int"), NumPut(1, bi, 12, "UShort"), NumPut(32, bi, 14, "UShort")
+    hbm := DllCall("CreateDIBSection", "Ptr", hdcM, "Ptr", &bi, "UInt", 0, "Ptr*", bits, "Ptr", 0, "UInt", 0, "Ptr")
+    obm := DllCall("SelectObject", "Ptr", hdcM, "Ptr", hbm, "Ptr")
+    DllCall("BitBlt", "Ptr", hdcM, "Int", 0, "Int", 0, "Int", w, "Int", h, "Ptr", hdcS, "Int", x, "Int", y, "UInt", 0x00CC0020)
+    VarSetCapacity(buf, w * h * 4, 0)
+    if (bits)
+        DllCall("RtlMoveMemory", "Ptr", &buf, "Ptr", bits, "UPtr", w * h * 4)
+    DllCall("SelectObject", "Ptr", hdcM, "Ptr", obm), DllCall("DeleteObject", "Ptr", hbm)
+    DllCall("DeleteDC", "Ptr", hdcM), ScrFree(hdcS)
+    return bits ? {x: x, y: y, w: w, h: h} : ""
+}
+
+; the menu is open when the red X (top right) and the white page arrows (bottom) are there.
+; Returns the middle of the X, or "" when the menu is closed.
+ShopFindX() {
+    global R
+    ; page arrows: something white in a small box on at least one side
+    arrows := false
+    for _, sx in [-168, 168] {
+        g := ShopGrab(A_ScreenWidth / 2 + (sx - 14) * R, A_ScreenHeight - 119 * R, 28 * R, 28 * R, buf)
+        if (!IsObject(g))
+            continue
+        white := 0, i := 0, n := g.w * g.h
+        while (i < n) {
+            c := NumGet(buf, i * 4, "UInt")
+            if ((c >> 16 & 255) > 235 && (c >> 8 & 255) > 235 && (c & 255) > 235)
+                white++
+            i += 3
+        }
+        if (white * 3 > 0.12 * n)
+            arrows := true
+    }
+    if (!arrows)
+        return ""
+    g := ShopGrab(A_ScreenWidth - 270 * R, 0, 270 * R, 300 * R, buf)
+    if (!IsObject(g))
+        return ""
+    st := Max(2, Round(5 * R)), x0 := 9999, x1 := -1, y0 := 9999, y1 := -1, cnt := 0, rowN := {}, colN := {}
+    y := 0
+    while (y < g.h) {
+        x := 0
+        while (x < g.w) {
+            c := NumGet(buf, (y * g.w + x) * 4, "UInt"), cr := c >> 16 & 255, cg := c >> 8 & 255, cb := c & 255
+            if (cr > 200 && cg < 125 && cb < 125 && cr - cg > 105 && Abs(cg - cb) < 30)
+                rowN[y] := (rowN[y] ? rowN[y] : 0) + 1, colN[x] := (colN[x] ? colN[x] : 0) + 1
+            x += st
+        }
+        y += st
+    }
+    ; only rows and columns with a good amount of red belong to the button (ignores red scenery specks)
+    need := 40 * R / st
+    for k, v in rowN
+        if (v >= need)
+            y0 := Min(y0, k), y1 := Max(y1, k)
+    for k, v in colN
+        if (v >= need)
+            x0 := Min(x0, k), x1 := Max(x1, k)
+    bw := x1 - x0, bh := y1 - y0
+    if (bw < 95 * R || bw > 165 * R || bh < 85 * R || bh > 165 * R)
+        return ""
+    return [g.x + Round((x0 + x1) / 2), g.y + Round((y0 + y1) / 2)]
+}
+
+; the wide green button in the right panel: {x, y, gem} or "". gem = the blue gem is drawn inside it (a price in gems)
+ShopButton() {
+    global R
+    gx := A_ScreenWidth - 640 * R, gy := A_ScreenHeight / 2 - 60 * R
+    g := ShopGrab(gx, gy, 500 * R, 460 * R, buf)
+    if (!IsObject(g))
+        return ""
+    cols := [Round(30 * R), Round(60 * R), Round(435 * R), Round(465 * R)]    ; left and right end of the button
+    run0 := -1, by0 := -1, by1 := -1, y := 0
+    while (y <= g.h) {
+        all := (y < g.h)
+        if (all)
+            for _, x in cols {
+                c := NumGet(buf, (y * g.w + x) * 4, "UInt")
+                if (!((c >> 8 & 255) > 145 && (c >> 8 & 255) - (c & 255) > 70 && (c >> 8 & 255) - (c >> 16 & 255) > 25)) {
+                    all := false
+                    break
+                }
+            }
+        if (all && run0 < 0)
+            run0 := y
+        else if (!all && run0 >= 0) {
+            if (y - run0 > by1 - by0)
+                by0 := run0, by1 := y
+            run0 := -1
+        }
+        y++
+    }
+    bh := by1 - by0
+    if (by0 < 0 || bh < 50 * R || bh > 120 * R)
+        return ""
+    ; gem blue in the middle of the button
+    gem := 0, y := by0, st := Max(1, Round(2 * R))
+    while (y < by1) {
+        x := Round(150 * R)
+        while (x < 370 * R) {
+            c := NumGet(buf, (y * g.w + x) * 4, "UInt")
+            if ((c & 255) > 150 && (c & 255) - (c >> 16 & 255) > 80)
+                gem++
+            x += st
+        }
+        y += st
+    }
+    return {x: Round(A_ScreenWidth - 392 * R), y: g.y + by0 + bh // 2, gem: (gem * st * st > 450 * R * R)}
+}
+
+; a grey Buy button: the blue gem of the price is there, but nothing green or bright around it
+ShopGreyBuy() {
+    global R
+    g := ShopGrab(A_ScreenWidth - 610 * R, A_ScreenHeight / 2 + 50 * R, 440 * R, 170 * R, buf)
+    if (!IsObject(g))
+        return false
+    gem := 0, st := Max(1, Round(2 * R)), y := 0
+    while (y < g.h) {
+        x := Round(120 * R)
+        while (x < 330 * R) {
+            c := NumGet(buf, (y * g.w + x) * 4, "UInt")
+            if ((c & 255) > 150 && (c & 255) - (c >> 16 & 255) > 80)
+                gem++
+            x += st
+        }
+        y += st
+    }
+    return gem * st * st > 450 * R * R
+}
+
+; average colour angle of the title letters (0 = red, 90 = green, 220 = blue, 300 = pink), -1 = unclear
+ShopHue(x, y, w, h) {
+    g := ShopGrab(x, y, w, h, buf)
+    if (!IsObject(g))
+        return -1
+    sx := 0, sy := 0, n := 0, i := 0, tot := g.w * g.h, st := Max(1, tot // 9000)
+    while (i < tot) {
+        c := NumGet(buf, i * 4, "UInt"), cr := c >> 16 & 255, cg := c >> 8 & 255, cb := c & 255
+        mx := Max(cr, cg, cb), mn := Min(cr, cg, cb), i += st
+        if (mx < 160 || mx - mn < 22)
+            continue
+        d := mx - mn
+        a := (mx = cr) ? (cg - cb) / d : ((mx = cg) ? 2 + (cb - cr) / d : 4 + (cr - cg) / d)
+        a *= 1.0471975512                              ; 60 degrees
+        sx += Cos(a), sy += Sin(a), n++
+    }
+    if (n < 40 || Sqrt(sx * sx + sy * sy) / n < 0.8)
+        return -1
+    a := DllCall("msvcrt\atan2", "Double", sy, "Double", sx, "Cdecl Double") * 57.29577951
+    return Round((a < 0) ? a + 360 : a)
+}
+
+; does this title colour fit that crate? (measured from screenshots; Epic from its chat message)
+ShopHueFits(crate, hue) {
+    static T := {Common: [6, 23], Uncommon: [60, 150], Rare: [190, 245], Epic: [255, 342], Legendary: [23, 60]}
+    if (crate = "Mythical")
+        return hue >= 342 || hue <= 9
+    return hue >= T[crate][1] && hue <= T[crate][2]
+}
+
+; crate name from the panel text. The line must end in "Crate": the panel also says "Rare worker".
+ShopTitle(words, ByRef hue, ByRef raw) {
+    hue := -1, raw := "", L := {}
+    for _, wd in words {
+        if (!L.HasKey(wd.ln))
+            L[wd.ln] := {t: "", x0: 99999, y0: 99999, x1: 0, y1: 0}
+        q := L[wd.ln]
+        q.t .= wd.t
+        q.x0 := Min(q.x0, wd.x), q.y0 := Min(q.y0, wd.y), q.x1 := Max(q.x1, wd.x + wd.w), q.y1 := Max(q.y1, wd.y + wd.h)
+    }
+    for _, q in L {
+        t := Format("{:U}", RegExReplace(StrReplace(StrReplace(q.t, "0", "O"), "1", "l"), "[^A-Za-z]"))
+        if (StrLen(t) < 8 || StrLen(t) > 16 || Lev(SubStr(t, -4), "CRATE") > 1)
+            continue
+        t := SubStr(t, 1, -5), raw := t
+        hue := ShopHue(q.x0, q.y0, q.x1 - q.x0, q.y1 - q.y0)
+        best := "", bd := 99, tie := false
+        for _, k in ShopTypeList() {
+            d := Lev(t, Format("{:U}", k))
+            if (d < bd)
+                bd := d, best := k, tie := false
+            else if (d = bd)
+                tie := true
+        }
+        if (hue < 0)                                   ; colour unclear: only a perfect name counts
+            return (bd = 0) ? best : ""
+        if (ShopHueFits(best, hue) && !tie && bd <= 2)
+            return best
+        ; perfect name, unexpected colour: fine, except that "Uncommon" with its start cut off reads as "Common"
+        if (bd = 0 && !(best = "Common" && ShopHueFits("Uncommon", hue)))
+            return best
+        return ""
+    }
+    return ""
+}
+
+; the "3/6" at the bottom: page number or ""
+ShopPage() {
+    global R
+    x := A_ScreenWidth / 2 - 95 * R, y := A_ScreenHeight - 145 * R, w := 190 * R, h := 80 * R
+    f := A_Temp "\bmr_page.png"
+    if (CapturePng(Round(x), Round(y), Round(w), Round(h), f, 1.0 / R, true)) {
+        GlyphRarity(f, shapes)                         ; own digit reader first: it is quick and good with short numbers
+        if (RegExMatch(shapes, "^\D*([1-6])/6\D*$", m))
+            return m1 + 0
+    }
+    for _, contrast in [false, true] {
+        t := OcrRegion(x, y, w, h, 1.0 / R, contrast)
+        if (RegExMatch(RegExReplace(t, "\s"), "([1-6])[/|\\Il]6", m))
+            return m1 + 0
+    }
+    return ""
+}
+
+; everything about the crate on screen:
+; {open, x: [x, y], page, name, state: buy / claim / none, btn, why}
+ShopRead() {
+    global R
+    s := {open: false, x: "", page: "", name: "", state: "none", btn: "", why: "", hue: -1}
+    s.x := ShopFindX()
+    if (!IsObject(s.x))
+        return s
+    s.open := true, s.page := ShopPage()
+    for _, contrast in [false, true] {
+        t := OcrRegion(A_ScreenWidth - 690 * R, A_ScreenHeight / 2 - 345 * R, 605 * R, 750 * R, 0.7 / R, contrast, words)
+        s.name := ShopTitle(words, hue, raw), s.hue := hue, s.raw := raw
+        if (s.name != "")
+            break
+    }
+    s.btn := ShopButton()
+    flat := RegExReplace(t, "\s")
+    if (!IsObject(s.btn))
+        s.why := (s.name = "") ? "empty or locked slot" : (RegExMatch(flat, "i)skip|luck") ? "still opening" : (ShopGreyBuy() ? "not enough gems, Buy is grey" : "no green Buy button"))
+    else if (s.btn.gem) {
+        if (RegExMatch(flat, "i)unlock|locked|slot"))
+            s.why := "a slot to unlock, not a crate"
+        else
+            s.state := "buy"
+    } else if (RegExMatch(flat, "i)claim|ready") && !RegExMatch(flat, "i)skip"))
+        s.state := "claim"
+    else
+        s.why := "a green button that is not Buy or Claim"
+    return s
+}
+
+ShopSay(s) {
+    return "slot " (s.page ? s.page : "?") ": " (s.name != "" ? s.name " Crate" : "no crate name" (s.raw != "" ? " ('" s.raw "')" : "")) ", " (s.state = "none" ? s.why : s.state) ", colour " s.hue
+}
+
+; ---------- USING THE SHOP ----------
+; clicks the wide green button after a last look that it is still the same button in the same place
+ShopClick(btn) {
+    global R
+    EnsureRoblox()
+    MouseMove, % btn.x, % btn.y - 3, 2
+    ShopWait(120)
+    MouseMove, % btn.x, % btn.y, 2                      ; a second small move: Roblox needs to see the mouse move
+    ShopWait(120)
+    b := ShopButton()
+    MouseGetPos, mx, my
+    if (!IsObject(b) || b.gem != btn.gem || Abs(b.y - btn.y) > 12 * R || Abs(mx - btn.x) > 6 || Abs(my - btn.y) > 6)
+        return false
+    KeySend("{LButton down}")
+    Sleep, 60
+    KeySend("{LButton up}")
+    ShopWait(150)
+    MouseMove, % A_ScreenWidth // 2, % A_ScreenHeight // 2, 2
+    return true
+}
+
+; presses E until the menu is open
+ShopOpen(logF) {
+    if (IsObject(ShopFindX())) {                        ; opened by the taps on the way
+        ShopWait(700)                                   ; let it finish sliding in
+        return true
+    }
+    ShopZoomIn()
+    Loop, 4
+    {
+        t0 := A_TickCount
+        while (CutsceneUp() && A_TickCount - t0 < 30000)     ; a rare block cutscene: let it finish
+            ShopWait(400)
+        if (IsObject(ShopFindX()))
+            return true
+        if (A_Index = 2 || A_Index = 4) {               ; maybe a bit too far away: one small step towards the counter
+            NavLog(logF, "small step towards the counter")
+            KeySend("{a down}")
+            try ShopWait(170)
+            finally
+                KeySend("{a up}")
+            ShopWait(250)
+        }
+        if (A_Index > 1)
+            NavLog(logF, "menu not open yet - pressing E again (" A_Index ")")
+        if (Mod(A_Index, 2))
+            KeySend("e")
+        else {                                         ; every other time: hold it for a moment
+            KeySend("{e down}")
+            try ShopWait(900)
+            finally
+                KeySend("{e up}")
+        }
+        t0 := A_TickCount
+        while (A_TickCount - t0 < 3000) {
+            ShopWait(250)
+            if (IsObject(ShopFindX())) {
+                ShopWait(700)                          ; let it finish sliding in
+                return true
+            }
+        }
+    }
+    return false
+}
+
+; closes the menu with its red X, and makes sure that it is really gone: a spawning biome hides the menu for a
+; while, but it comes back afterwards. Gone = the normal icons at the bottom right are visible again.
+ShopClose(logF) {
+    t0 := A_TickCount, clicks := 0, clear := 0, goneT := A_TickCount
+    while (A_TickCount - t0 < 90000) {
+        p := ShopFindX()
+        if (IsObject(p)) {
+            clear := 0
+            if (clicks >= 12)
+                break
+            ShopClickX(p), clicks++
+            ShopWait(900)
+            goneT := A_TickCount
+            continue
+        }
+        h := HudScan()
+        if (h.ok) {
+            clear++
+            if (clear >= 2)
+                return true
+        } else {
+            clear := 0
+            try BannerScan()                           ; no icons: probably a biome spawning right now
+            if (A_TickCount - goneT > 20000)           ; no menu for 20 seconds: gone, even if the icons can't be read
+                return true
+        }
+        ShopWait(300)
+    }
+    NavLog(logF, "the menu did not close")
+    return false
+}
+
+ShopClickX(p) {
+    EnsureRoblox()
+    MouseMove, % p[1], % p[2] - 3, 2
+    ShopWait(100)
+    MouseMove, % p[1], % p[2], 2
+    ShopWait(100)
+    if (!IsObject(ShopFindX()))
+        return
+    KeySend("{LButton down}")
+    Sleep, 60
+    KeySend("{LButton up}")
+    MouseMove, % A_ScreenWidth // 2, % A_ScreenHeight // 2, 2
+}
+
+; the menu disappeared by itself: a biome is spawning. Waits until that is over (the menu is back and stays, or
+; the normal screen is back). True = the menu is open again.
+ShopWaitBiome(logF) {
+    global CurBiome, BName
+    was := CurBiome, t0 := A_TickCount, back := 0, clear := 0
+    NavLog(logF, "the menu disappeared - waiting for the biome to finish spawning")
+    while (A_TickCount - t0 < 90000) {
+        if (IsObject(ShopFindX())) {
+            clear := 0, back++
+            if (back >= 5)                             ; there for about 2 seconds
+                break
+        } else {
+            back := 0, h := HudScan()
+            if (h.ok) {
+                clear++
+                if (clear >= 5)
+                    break
+            } else {
+                clear := 0
+                try BannerScan()                       ; reads which biome it is (Discord message, stats)
+            }
+        }
+        ShopWait(400)
+    }
+    NavLog(logF, "waited " Round((A_TickCount - t0) / 1000) " s" (CurBiome != was ? ", new biome: " BName[CurBiome] : "") ", menu " (back ? "is back" : "is closed"))
+    return back > 0
+}
+
+; interrupted by a biome: wait for it, close the menu with the red X; the caller then starts the check again
+ShopInterrupted(logF) {
+    if (ShopWaitBiome(logF))
+        ShopClose(logF)
+    return "interrupted by a biome"
+}
+
+; used by every reset and while collecting: the menu must never stay open
+ShopCloseIfOpen(why) {
+    if (!IsObject(ShopFindX()))
+        return false
+    logF := A_ScriptDir "\BMR_shop.txt"
+    NavLog(logF, A_Now "  crate menu open " why " - closing it")
+    DebugLog("crate menu open " why " - closing it")
+    ShopClose(logF)
+    return true
+}
+
+; one page further. W remembers the direction and how often the page did not change.
+ShopTurn(was, W) {
+    KeySend(W.key)
+    t0 := A_TickCount, now := ""
+    ShopWait(350)
+    while (was && A_TickCount - t0 < 1500) {
+        now := ShopPage()
+        if (now != "" && now != was)
+            break
+        ShopWait(120)
+    }
+    if (was && now = was) {                            ; the page did not change: try again, then the other way round
+        W.stuck++
+        if (Mod(W.stuck, 2) = 0)
+            W.key := (W.key = "d") ? "a" : "d"
+    } else
+        W.stuck := 0
+    ShopWait(was ? 300 : 700)                          ; let the new page finish sliding in
+}
+
+; step 1: looks at all crates without clicking anything. Fills list with {page, name, state}.
+ShopScan(logF, list, W) {
+    global ShopBuy
+    seen := {}, n := 0, moves := 0, known := false
+    Loop, 40
+    {
+        s := ShopRead()
+        if (!s.open)
+            return false
+        if (s.page)
+            known := true
+        if (!s.page || !seen.HasKey(s.page)) {
+            if (s.name != "" && ShopBuy[s.name] && InStr(s.why, "no green")) {   ; wanted, but no button: look again
+                ShopWait(1200)
+                q := ShopRead()
+                if (q.open && q.name = s.name && q.page = s.page)
+                    s := q
+                if (InStr(s.why, "no green"))
+                    try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_shop.png", 0.5)
+            }
+            if (s.name != "" && ShopBuy[s.name] && InStr(s.why, "not enough"))
+                W.poor .= (W.poor = "" ? "" : ", ") s.name
+            NavLog(logF, ShopSay(s) (s.state = "buy" && !ShopBuy[s.name] ? " - not picked" : ""))
+            if (s.state = "buy" && s.name = "")
+                try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_shop.png", 0.5)
+            list.Push({page: s.page, name: s.name, state: s.state})
+            if (s.page)
+                seen[s.page] := 1, n++
+        }
+        if (n >= 6 || moves >= (known ? 13 : 5))
+            return true
+        ShopTurn(s.page, W), moves++
+    }
+    return true
+}
+
+; goes back to a crate from the list and reads it again; "" when it is not there any more
+ShopFind(item, W) {
+    Loop, 14
+    {
+        p := ShopPage()
+        if (!IsObject(ShopFindX()))
+            return ""
+        if (item.page && p && p != item.page) {        ; page numbers known: the shortest way there
+            if (!W.stuck)
+                W.key := (Mod(item.page - p + 6, 6) <= 3) ? "d" : "a"
+            ShopTurn(p, W)
+            continue
+        }
+        s := ShopRead()
+        if (s.state = item.state && s.name = item.name && (!item.page || !s.page || s.page = item.page))
+            return s
+        if (item.page && s.page = item.page)
+            return ""
+        ShopTurn(s.page, W)
+    }
+    return ""
+}
+
+; goes through the open menu: 1. check all crates  2. buy  3. claim. Claiming comes last because the
+; spot where E works can move after a worker is claimed. dry = only step 1 (the test button).
+ShopVisit(dry, logF, ByRef sum) {
+    global ShopBuy, CurBiome
+    W := {key: "d", stuck: 0, poor: ""}, list := [], bought := 0, claims := 0, sum := ""
+    if (!ShopScan(logF, list, W))
+        return dry ? "the crate menu is not open" : ShopInterrupted(logF)
+    buys := [], ready := []
+    for _, c in list {
+        if (dry)
+            sum .= (sum = "" ? "" : ", ") (c.page ? c.page : "?") " " (c.name != "" ? c.name : "none") (c.state != "none" ? " (" c.state ")" : "")
+        else if (c.state = "buy" && c.name != "" && ShopBuy[c.name])
+            buys.Push(c)
+        else if (c.state = "claim")
+            ready.Push(c)
+    }
+    if (dry)
+        return "ok"
+    NavLog(logF, "checked all: " buys.Length() " to buy, " ready.Length() " to claim")
+    for _, c in buys {
+        W.stuck := 0, s := ShopFind(c, W)
+        if (IsObject(s) && ShopBuyCrate(s, logF))
+            bought++
+        else if (!IsObject(ShopFindX()))
+            return ShopInterrupted(logF)
+    }
+    for i, c in ready {
+        if (i > 1 && !ShopOpen(logF))                  ; still workers to claim: the caller walks here again
+            return "missed the shop after claiming (" (ready.Length() - i + 1) " left)"
+        W.stuck := 0, s := ShopFind(c, W)
+        if (!IsObject(s) && !IsObject(ShopFindX()))
+            return ShopInterrupted(logF)
+        biome0 := CurBiome
+        got := IsObject(s) ? ShopClaim(s, logF) : false
+        if (got && got != "again")
+            claims++
+        if (got = "again" || CurBiome != biome0)
+            return ShopInterrupted(logF)
+    }
+    ShopClose(logF)
+    sum := "bought " bought ", claimed " claims (W.poor != "" ? ". Not enough gems for: " W.poor : "")
+    NavLog(logF, sum)
+    return "ok"
+}
+
+ShopBuyCrate(s, logF) {
+    Loop, 2
+    {
+        c := ShopRead()                                ; a second, separate look has to agree before any gems are spent
+        if (!c.open || c.state != "buy" || c.name != s.name || c.page != s.page) {
+            NavLog(logF, "second look was different (" ShopSay(c) ") - not buying")
+            return false
+        }
+        if (!ShopClick(c.btn)) {
+            NavLog(logF, "the button changed before the click - not clicked")
+            return false
+        }
+        t0 := A_TickCount
+        while (A_TickCount - t0 < 3500) {
+            ShopWait(250)
+            b := ShopButton()
+            if ((!IsObject(b) || !b.gem) && IsObject(ShopFindX())) {
+                ShopCount(s, logF)
+                return true
+            }
+        }
+        if (!IsObject(ShopFindX())) {                  ; a biome came right after the click: look again when it is over
+            if (ShopWaitBiome(logF)) {
+                c := ShopRead()
+                if (c.open && c.page && c.page = s.page && c.state != "buy") {
+                    ShopCount(s, logF)
+                    return true
+                }
+            }
+            return false
+        }
+        NavLog(logF, "clicked Buy, but the button is still there" (A_Index = 1 ? " - one more try" : ""))
+    }
+    return false
+}
+
+ShopCount(s, logF) {
+    global lifeBought
+    lifeBought++
+    NavLog(logF, "BOUGHT " s.name " Crate")
+    DebugLog("bought: " s.name " Crate")
+    try SaveStats()
+    UpdateStatsUI()
+    JS("toast", "Bought: " s.name " Crate")
+}
+
+; clicks Claim Worker, waits for the worker to appear, sends it to Discord, waits until the animation is over
+ShopClaim(s, logF) {
+    global CurBiome
+    static num := 0
+    looks := 0
+    clicked := false
+    Loop, 2
+    {
+        c := ShopRead()
+        if (!c.open || c.state != "claim")
+            return false
+        if (!ShopClick(c.btn))
+            continue
+        t0 := A_TickCount
+        while (A_TickCount - t0 < 4000) {
+            if (!IsObject(ShopFindX())) {
+                clicked := true
+                break 2
+            }
+            ShopWait(150)
+        }
+    }
+    if (!clicked) {
+        NavLog(logF, "clicked Claim Worker, but nothing happened")
+        return false
+    }
+    num := Mod(num + 1, 12)
+    f := A_Temp "\bmr_worker_" num ".png"
+    try FileDelete, %f%
+    t0 := A_TickCount, W := "", last := "", gone := 0, sent := false, backup := false, bag := {}
+    Loop
+    {
+        el := A_TickCount - t0
+        if (el > 30000 || (!sent && el > 20000))
+            break
+        if (!sent && el > 9000 && Mod(++looks, 3) = 0) {   ; no worker for a long time: is it a biome instead?
+            was := CurBiome
+            try BannerScan()
+            if (CurBiome != was)
+                return true
+        }
+        if (el > 1500 && IsObject(ShopFindX()))        ; the menu came back by itself
+            break
+        q := WorkerRead(bag)
+        if (!sent) {
+            if (IsObject(q) && IsObject(last) && q.name = last.name && q.rarity = last.rarity) {
+                W := q
+                WorkerShot(f)
+                WorkerSend(W, s.name, f, logF)
+                sent := true
+            } else if (!backup && el > 5000)           ; in case the name can't be read: a picture anyway
+                backup := WorkerShot(f)
+            last := q
+        } else {
+            gone := IsObject(q) ? 0 : gone + 1
+            if (gone >= 2)
+                break
+        }
+        ShopWait(200)
+    }
+    if (!sent && IsObject(ShopFindX())) {              ; menu back without a worker: was it only a biome that hid it?
+        ShopWait(800)
+        c := ShopRead()
+        if (c.open && c.state = "claim" && c.page = s.page && c.name = s.name) {
+            NavLog(logF, "a biome came in between, the worker is not claimed yet")
+            return "again"
+        }
+    }
+    if (!sent) {
+        if (!FileExist(f))
+            WorkerShot(f)
+        NavLog(logF, "last text seen there: '" bag.raw "'")
+        try FileCopy, %f%, %A_ScriptDir%\debug_worker.png, 1
+        WorkerSend("", s.name, f, logF)
+    }
+    ShopWait(800)
+    return true
+}
+
+; "Zombie" with "Rare  1 in 6" below it, near the bottom of the screen. What one look misses, another may
+; catch, so name, rarity and chance are collected over several looks (bag).
+WorkerRead(bag) {
+    global R
+    for _, look in [[0.6, false], [1.0, false], [0.6, true]] {
+        t := OcrRegion(A_ScreenWidth / 2 - 520 * R, A_ScreenHeight - 300 * R, 1040 * R, 225 * R, look[1] / R, look[2], words)
+        if (RegExReplace(t, "\s") != "")
+            bag.raw := SubStr(RegExReplace(t, "\s+", " "), 1, 120)
+        q := ParseWorker(words)
+        if (IsObject(q)) {
+            if (q.rarity != "" && q.chance != "")
+                return q
+            if (q.rarity = "" && bag.rarity != "" && bag.name = q.name)
+                q.rarity := bag.rarity
+            if (q.chance = "" && bag.chance != "" && bag.name = q.name)
+                q.chance := bag.chance
+            if (q.rarity != "")
+                bag.rarity := q.rarity
+            if (q.chance != "")
+                bag.chance := q.chance
+            bag.name := q.name
+            if (q.rarity != "")
+                best := q
+        }
+    }
+    return IsObject(best) ? best : ""
+}
+
+; words -> {name, rarity, chance}. Words are put in rows by their place on screen, because the text reader
+; may return "Rare" and "1 in 6" as separate lines (there is a wide gap between them).
+ParseWorker(words) {
+    rows := []
+    for _, wd in words {
+        if (RegExReplace(wd.t, "[^A-Za-z0-9|]") = "")
+            continue
+        cy := wd.y + wd.h / 2, hit := ""
+        for _, q in rows
+            if (Abs(q.cy - cy) < 0.5 * Max(q.h, wd.h))
+                hit := q
+        if (!IsObject(hit))
+            hit := {cy: cy, h: wd.h, w: {}}, rows.Push(hit)
+        hit.w[Round(wd.x) * 100 + hit.w.Count()] := wd   ; sorted from left to right
+    }
+    low := ""
+    for _, q in rows {
+        q.t := ""
+        for _, wd in q.w
+            q.t .= (q.t = "" ? "" : " ") wd.t
+        q.rarity := "", q.chance := "", q.x := 0
+        if (RegExMatch(q.t, "i)(?:^|[^A-Za-z0-9])[1Il|]\s?[il1]n\s?([\dOolIS][\dOolIS,.]*\s?[KMB]?)\b", m)) {
+            n := RegExReplace(m1, "[Oo]", "0"), n := RegExReplace(n, "[lI]", "1"), n := StrReplace(StrReplace(n, "S", "5"), " ")
+            q.chance := "1 in " RTrim(n, ".,")
+        }
+        for _, wd in q.w {
+            u := Format("{:U}", RegExReplace(wd.t, "[^A-Za-z]"))
+            for _, k in ["Rare", "Epic", "Legendary", "Mythic", "Mythical", "Godly", "Common", "Uncommon"]
+                if (StrLen(u) >= 4 && Lev(u, Format("{:U}", k)) <= StrLen(k) // 5)
+                    q.rarity := (k = "Mythical") ? "Mythic" : k
+        }
+        if ((q.chance != "" || q.rarity != "") && (!IsObject(low) || q.cy > low.cy))
+            low := q
+    }
+    if (!IsObject(low))
+        return ""
+    if (low.rarity = "" && low.chance != "")
+        low.rarity := WorkerHue(low)
+    up := ""
+    for _, q in rows                                   ; the name = the nearest row above
+        if (q.cy < low.cy - 0.5 * low.h && StrLen(RegExReplace(q.t, "[^A-Za-z]")) >= 2 && (!IsObject(up) || q.cy > up.cy))
+            up := q
+    if (!IsObject(up) || up.h < 0.8 * low.h || low.cy - up.cy > 4 * up.h)
+        return ""
+    name := Trim(RegExReplace(up.t, "[^A-Za-z0-9 .'&-]"))
+    return (name = "") ? "" : {name: name, rarity: low.rarity, chance: low.chance}
+}
+
+; the rarity word was not read: its colour says it too (it stands left of "1 in 6")
+WorkerHue(row) {
+    global R
+    for _, wd in row.w {
+        x := wd.x
+        break
+    }
+    h := ShopHue(x - 190 * R, row.cy - 20 * R, 170 * R, 40 * R)
+    if (h < 0)
+        return ""
+    return (h >= 195 && h <= 235) ? "Rare" : ((h >= 285 && h <= 325) ? "Epic" : ((h >= 30 && h <= 58) ? "Legendary" : ((h >= 345 || h <= 12) ? "Mythic" : "")))
+}
+
+; the middle of the screen, where the worker stands (leaves out chat and overlays at the sides)
+WorkerShot(f) {
+    return CapturePng(Round(A_ScreenWidth * 0.2), 0, Round(A_ScreenWidth * 0.6), A_ScreenHeight, f, Min(1, 860 / A_ScreenHeight))
+}
+
+WorkerSend(W, crate, f, logF, test := false) {
+    global ShopMsg, WorkerPing
+    ping := IsObject(W) && WorkerPing[W.rarity]
+    NavLog(logF, "WORKER from " crate " Crate: " (IsObject(W) ? W.name ", " W.rarity " " W.chance : "name could not be read") (ShopMsg ? "" : " (message switched off)"))
+    JS("toast", IsObject(W) ? "New worker: " W.name " (" W.rarity ")" : "Claimed a worker")
+    if (ShopMsg || test)
+        HookWorker(W, crate, ping, f, test)
+}
+
+HookWorker(W, crate, ping, img, test := false) {
+    global CurBiome, BName
+    static col := {Common: 10987431, Uncommon: 5763719, Rare: 4033535, Epic: 12603120, Legendary: 16751135, Mythic: 16723311, Godly: 16711935}
+    now := UnixNow()
+    known := IsObject(W)
+    desc := known ? "# " Format("{:U}", W.name) "`n**" W.rarity "**" (W.chance != "" ? " \u2022 " W.chance : "") : "# NEW WORKER`nThe name could not be read, see the picture."
+    f := HookField("\ud83d\udce6 Opened from", (crate != "") ? crate " Crate" : "Unknown", true, true)
+    f .= "," HookField("\ud83c\udfb2 Rarity", known ? W.rarity : "Unknown", true, true)
+    f .= "," HookField("\u23f0 Claimed", "<t:" now ":T> (<t:" now ":R>)", true, true)
+    m := ping ? BuildMention() : ""
+    title := "\ud83d\udc77 " (known ? W.rarity " Worker Claimed!" : "Worker Claimed!") (test ? " (TEST)" : "")
+    pic := (img != "" && FileExist(img))
+    json := HookPayload(title, StrReplace(desc, "\u2022", Chr(8226)), (known && col.HasKey(W.rarity)) ? col[W.rarity] : 5793266, f, m, (m != "") ? "You got **" JsonEsc_Name(W.name) "** (" W.rarity ")!" : "", true, false, pic)
+    QueueHook(json, test ? "Test worker" : "Worker", test, pic ? img : "")
+}
+
+JsonEsc_Name(t) {
+    return RegExReplace(t, "[^A-Za-z0-9 .'&-]")
+}
+
+; ---------- "Check open shop" button (Tests tab): looks at all six crates, never clicks ----------
+ShopTestLabel:
+    if (running || NavBusy)
+        return
+    NavBusy := true, stopRequested := false, restartReq := false, paused := false
+    ApplyCapture()
+    JS("setButtons", 1, 0)
+    shopLogF := A_ScriptDir "\BMR_shop.txt"
+    NavLog(shopLogF, "`r`n=== " A_Now "  shop check (no clicks), screen " A_ScreenWidth "x" A_ScreenHeight)
+    WinActivate, ahk_exe RobloxPlayerBeta.exe
+    shopRes := "", shopSum := ""
+    try {
+        ShopWait(800)
+        shopRes := ShopVisit(true, shopLogF, shopSum)
+    } catch shopErr
+        shopRes := IsObject(shopErr) ? "error: " shopErr.Message " (line " shopErr.Line ")" : shopErr
+    try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_shop.png", 0.5)
+    NavLog(shopLogF, "result: " shopRes)
+    ReleaseKeys()
+    JS("toast", "Shop test: " (shopRes = "ok" ? shopSum : shopRes), (shopRes = "ok") ? 0 : 1)
+    NavBusy := false
+    RefreshButtons()
+return
+
+UI_ShopTest() {
+    global running, NavBusy
+    if (running || NavBusy)
+        return "Stop the macro first"
+    SetTimer, ShopTestLabel, -10
+    return ""
+}
+
+; "Worker" sample message: a made-up worker with a picture of whatever is on screen now
+UI_TestWorker() {
+    global WorkerPing
+    f := A_Temp "\bmr_worker_test.png"
+    WorkerShot(f)
+    HookWorker({name: "Zombie", rarity: "Rare", chance: "1 in 6"}, "Common", WorkerPing["Rare"], f, true)
+}
+; ------------------------------ REJOIN: ROBLOX CLOSED OR DISCONNECTED ------------------------------
+; Notices when the Roblox window is gone, or when Roblox shows its "Disconnected" box. Then: stop all input, tell
+; Discord, open the server link from the Rejoin tab, wait until the game has really loaded, carry on as normal.
+
+LoadRejoin() {
+    global
+    local v
+    IniRead, v, %iniFile%, Rejoin, on, 1
+    RejoinOn := (v = 0) ? 0 : 1
+    IniRead, v, %iniFile%, Rejoin, ping, 0
+    RejoinPing := (v = 1) ? 1 : 0
+    IniRead, RejoinLink, %iniFile%, Rejoin, link, %A_Space%
+}
+
+UI_SetRejoin(kind, val) {
+    global RejoinOn, RejoinPing, RejoinLink, iniFile
+    if (kind = "on")
+        RejoinOn := val ? 1 : 0, val := RejoinOn
+    else if (kind = "ping")
+        RejoinPing := val ? 1 : 0, val := RejoinPing
+    else if (kind = "link")
+        RejoinLink := Trim(val), val := RejoinLink
+    else
+        return ""
+    IniWrite, %val%, %iniFile%, Rejoin, %kind%
+    return RejoinStatus()
+}
+
+RejoinJson() {
+    global RejoinOn, RejoinPing, RejoinLink
+    return "{""on"":" (RejoinOn ? 1 : 0) ",""ping"":" (RejoinPing ? 1 : 0) ",""link"":""" JsonEsc(RejoinLink) """,""txt"":""" JsonEsc(RejoinStatus()) """}"
+}
+
+RejoinStatus() {
+    global RejoinLink
+    if (Trim(RejoinLink) = "")
+        return "No link yet: BMR will stop and tell you instead of rejoining."
+    q := ServerLink(RejoinLink)
+    return IsObject(q) ? q.label : "This is not a Roblox server link."
+}
+
+; turns a link from the browser into one that starts Roblox directly: {uri, label}, or "" when it is no server link.
+; Only letters, digits, - and _ from the pasted text are ever passed on.
+ServerLink(t) {
+    t := Trim(t)
+    if (!RegExMatch(t, "i)^(https?://)?([\w-]+\.)*roblox\.com/") && !RegExMatch(t, "i)^roblox://"))
+        return ""
+    if (RegExMatch(t, "i)(/share\?|share_links\?|/share-links\?)")) {
+        if (RegExMatch(t, "i)[?&]type=([A-Za-z]+)", y) && y1 != "Server")
+            return ""
+        if (RegExMatch(t, "i)[?&]code=([A-Za-z0-9_-]+)", c))
+            return {uri: "roblox://navigation/share_links?code=" c1 "&type=Server", label: "Private server link found."}
+        return ""
+    }
+    if (!RegExMatch(t, "i)/games/(\d+)", p) && !RegExMatch(t, "i)placeId=(\d+)", p))
+        return ""
+    if (RegExMatch(t, "i)(?:privateServerLinkCode|linkCode)=([A-Za-z0-9_-]+)", c))
+        return {uri: "roblox://placeId=" p1 "&linkCode=" c1, label: "Private server link found."}
+    return {uri: "roblox://placeId=" p1, label: "Game link found: this joins any public server."}
+}
+
+RobloxOpen() {
+    return WinExist("ahk_exe RobloxPlayerBeta.exe") ? true : false
+}
+
+RobloxFull() {
+    WinGetPos, , , w, h, ahk_exe RobloxPlayerBeta.exe
+    return w >= A_ScreenWidth - 6 && h >= A_ScreenHeight - 6
+}
+
+; called all the time while the macro runs; throws "lost" when Roblox is gone or disconnected
+LinkCheck() {
+    global running, paused, Rejoining, LostWhy
+    static tC := 0, goneT := 0, tBox := 0, hits := 0
+    if (!running || paused || Rejoining || A_IsCritical)
+        return
+    now := A_TickCount
+    if (now - tC < 400)
+        return
+    tC := now
+    if (!RobloxOpen()) {
+        if (!goneT)
+            goneT := now
+        if (now - goneT < 3000)
+            return
+        goneT := 0, hits := 0
+        LostWhy := {kind: "closed", code: "", text: "Roblox closed or crashed"}
+        throw "lost"
+    }
+    goneT := 0
+    if (now - tBox < (hits ? 900 : 6000) || KeysHeld() || (!WinActive("ahk_exe RobloxPlayerBeta.exe") && !(Watching() && BackOk())))
+        return
+    tBox := now
+    q := DisconnectBox()
+    if (!IsObject(q)) {
+        hits := 0
+        return
+    }
+    hits++
+    if (hits >= 2) {                                   ; seen twice in a row
+        hits := 0, LostWhy := q
+        throw "lost"
+    }
+}
+
+; Roblox's own box in the middle of the screen: "Disconnected ... (Error Code: 277)". It does not grow with the
+; screen size, only with Windows scaling.
+DisconnectBox() {
+    k := Max(1, A_ScreenDPI / 96), w := Min(A_ScreenWidth, 760 * k), h := Min(A_ScreenHeight, 520 * k)
+    for _, sc in [1.5 / k, 1.0 / k] {
+        t := OcrRegion((A_ScreenWidth - w) / 2, (A_ScreenHeight - h) / 2, w, h, sc)
+        q := ParseDisconnect(t)
+        if (IsObject(q) || !RegExMatch(t, "i)connect|error|leave|retry"))
+            return q
+    }
+    return ""
+}
+
+ParseDisconnect(t) {
+    static known := {264: "The account joined from another device", 266: "The connection timed out", 267: "Kicked from the game", 268: "Kicked by the server", 273: "The account joined from another device", 277: "Lost the connection to the server", 278: "Idle for 20 minutes", 279: "Could not connect to the server", 288: "The server shut down", 292: "Roblox needs an update", 529: "Roblox has technical problems"}
+    flat := RegExReplace(t, "\s+", " ")
+    title := RegExMatch(flat, "i)d[il1]sconnected|connection (error|lost|failed)|join error|reconnect")
+    if (RegExMatch(flat, "i)err[o0]r\s*c[o0]de\W{0,3}(\d{3})\b", m))
+        return {kind: "disconnected", code: m1, text: known.HasKey(m1 + 0) ? known[m1 + 0] : "Disconnected"}
+    if (title && RegExMatch(flat, "i)\b(leave|retry)\b"))
+        return {kind: "disconnected", code: "", text: "Disconnected"}
+    return ""
+}
+
+; the actual opening of the link
+OpenServer(uri) {
+    try Run, %uri%
+    catch
+        return false
+    return true
+}
+
+LeaveRoblox() {
+    if (!RobloxOpen())
+        return
+    WinGet, pid, PID, ahk_exe RobloxPlayerBeta.exe
+    try WinClose, ahk_exe RobloxPlayerBeta.exe
+    t0 := A_TickCount
+    while (RobloxOpen() && A_TickCount - t0 < 6000)
+        ShopWait(200)
+    if (RobloxOpen())
+        try Process, Close, %pid%
+    ShopWait(2000)
+}
+
+; opens the server and waits until the game has loaded: "" = fine, otherwise what went wrong
+JoinServer(uri) {
+    LeaveRoblox()
+    if (!OpenServer(uri))
+        return "Windows could not open the Roblox link"
+    t0 := A_TickCount
+    while (!RobloxOpen()) {
+        if (A_TickCount - t0 > 120000)
+            return "Roblox did not start"
+        ShopWait(500)
+    }
+    ; loaded = the icons at the bottom right are there and stay: they are hidden on every loading screen
+    t0 := A_TickCount, good := 0, tBox := 0, goneT := 0
+    Loop
+    {
+        el := A_TickCount - t0
+        if (!RobloxOpen()) {
+            if (!goneT)
+                goneT := A_TickCount
+            if (A_TickCount - goneT > 20000)           ; Roblox may restart itself once, for example to update
+                return "Roblox closed while loading"
+            ShopWait(500)
+            continue
+        }
+        goneT := 0
+        if (!WinActive("ahk_exe RobloxPlayerBeta.exe"))
+            EnsureRoblox()
+        if (el > 8000 && !RobloxFull() && !triedFull) { ; the macro needs Roblox in fullscreen
+            triedFull := true
+            KeySend("{F11}")
+            ShopWait(2500)
+        }
+        h := HudScan()
+        good := h.ok ? good + 1 : 0
+        if (good >= 5)
+            break
+        if (A_TickCount - tBox > 5000) {
+            tBox := A_TickCount, q := DisconnectBox()
+            if (IsObject(q))
+                return q.text (q.code != "" ? " (error " q.code ")" : "")
+        }
+        if (el > 240000) {
+            try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_rejoin.png", 0.5)
+            return "the game did not finish loading within 4 minutes"
+        }
+        ShopWait(700)
+    }
+    ShopWait(4000)                                     ; let the character land
+    return ""
+}
+
+; after "lost": true = back in the game, false = the macro has to stop (StopReason says why)
+Rejoin() {
+    global Rejoining, LostWhy, RejoinOn, RejoinLink, StopReason, CycleStart, ShopTries, restartReq, CollectOn
+    q := LostWhy, t0 := UnixNow(), backWin := CollectOn ? 0 : WinExist("A")
+    why := q.text (q.code != "" ? " (error " q.code ")" : "")
+    DebugLog("ROBLOX LOST: " why)
+    JS("toast", why, 1)
+    img := ""
+    if (q.kind = "disconnected") {
+        img := A_Temp "\bmr_lost_" t0 ".png"
+        try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, img, Min(1, 720 / A_ScreenHeight))
+        try FileCopy, %img%, %A_ScriptDir%\debug_disconnect.png, 1
+    }
+    s := ServerLink(RejoinLink)
+    stay := (q.code = 273 || q.code = 264)             ; playing on another device: rejoining would throw that one out
+    go := RejoinOn && IsObject(s) && !stay
+    HookLost(why, t0, go ? "Rejoining now" : (stay ? "Stopped: the account is in use on another device" : (RejoinOn ? "Stopped: no server link in the Rejoin tab" : "Stopped: rejoining is switched off")), img)
+    if (!go) {
+        StopReason := why
+        return false
+    }
+    Rejoining := true
+    try {
+        Loop, 40
+        {
+            DebugLog("rejoin try " A_Index)
+            JS("toast", "Rejoining your server (try " A_Index ")")
+            res := JoinServer(s.uri)
+            if (res = "") {
+                DebugLog("back in the game after " (UnixNow() - t0) " s")
+                HookBack(t0, A_Index)
+                JS("toast", "Back in the game")
+                CycleStart := A_TickCount, ShopTries := 0, restartReq := false
+                ReturnTo(backWin)
+                return true
+            }
+            DebugLog("rejoin try " A_Index " failed: " res)
+            JS("toast", "Rejoin failed: " res, 1)
+            ShopWait(Min(300, 15 * A_Index) * 1000)    ; 15 s, 30 s, 45 s ... at most 5 minutes in between
+        }
+        StopReason := why ", and rejoining failed 40 times (" res ")"
+        return false
+    } catch e {
+        if (IsObject(e)) {
+            StopReason := "Rejoin error: " e.Message " (line " e.Line ")"
+            DebugLog(StopReason)
+        }
+        return false                                   ; stopped by hand
+    } finally {
+        Rejoining := false
+    }
+}
+
+HookLost(why, t, next, img) {
+    global RejoinPing
+    pic := (img != "" && FileExist(img)), m := RejoinPing ? BuildMention() : ""
+    f := HookField("Reason", why, false) "," HookField("When", "<t:" t ":T> (<t:" t ":R>)") "," HookField("What now", next)
+    QueueHook(HookPayload("\ud83d\udd0c Roblox Disconnected", "", 15680580, f, m, (m != "") ? "Roblox disconnected!" : "", false, false, pic), "Disconnect", false, pic ? img : "")
+}
+
+HookBack(t, tries) {
+    now := UnixNow()
+    f := HookField("Away for", FmtDur(now - t)) "," HookField("Tries", tries) "," HookField("Back since", "<t:" now ":T>")
+    QueueHook(HookPayload("\u2705 Back In The Game", "Rejoined the server and farming again.", 5763719, f, "", "", false), "Rejoined", false, "")
+}
+
+; "Join now" button: does the same without the macro, to try the link
+RejoinTestLabel:
+    if (running || NavBusy)
+        return
+    NavBusy := true, stopRequested := false, paused := false, Rejoining := true
+    ApplyCapture()
+    JS("setButtons", 1, 0)
+    joinT := A_TickCount
+    try {
+        joinQ := ServerLink(RejoinLink)
+        joinRes := JoinServer(joinQ.uri)
+    } catch joinErr
+        joinRes := IsObject(joinErr) ? "error: " joinErr.Message " (line " joinErr.Line ")" : joinErr
+    DebugLog("join test: " (joinRes = "" ? "loaded after " Round((A_TickCount - joinT) / 1000) " s" : joinRes))
+    JS("toast", (joinRes = "") ? "Join test: game loaded after " Round((A_TickCount - joinT) / 1000) " seconds" : "Join test: " joinRes, (joinRes = "") ? 0 : 1)
+    Rejoining := false, NavBusy := false
+    RefreshButtons()
+return
+
+UI_JoinTest() {
+    global running, NavBusy, RejoinLink
+    if (running || NavBusy)
+        return "Stop the macro first"
+    if (!IsObject(ServerLink(RejoinLink)))
+        return "Paste a Roblox server link first"
+    SetTimer, RejoinTestLabel, -10
+    return ""
+}
+; ------------------------------ CLIPS OF RARE FINDS (MEDAL / OBS) ------------------------------
+; 5 seconds after the block's name is first seen, the clip hotkey of Medal or OBS is pressed. The new video that
+; then appears in the clips folder is made small enough for Discord (ffmpeg.exe) and put into the rare find message.
+; Everything runs in small steps on a timer, so the macro and the screen reading carry on meanwhile. Whatever goes
+; wrong with the clip, the message itself is always sent.
+
+LoadClips() {
+    global
+    local a, v
+    IniRead, v, %iniFile%, Clips, app, off
+    ClipApp := (v = "medal" || v = "obs") ? v : "off"
+    for _, a in ["medal", "obs"] {
+        IniRead, v, %iniFile%, Clips, key_%a%, %A_Space%
+        ClipKeys[a] := Trim(v)
+        IniRead, v, %iniFile%, Clips, dir_%a%, %A_Space%
+        ClipDirs[a] := Trim(v)
+    }
+}
+
+UI_SetClip(kind, val) {
+    global ClipApp, ClipKeys, ClipDirs, iniFile
+    val := Trim(val)
+    if (kind = "app" && (val = "off" || val = "medal" || val = "obs")) {
+        ClipApp := val
+        IniWrite, %val%, %iniFile%, Clips, app
+    } else if (ClipApp != "off" && kind = "key") {
+        q := ClipHotkey(val)
+        ClipKeys[ClipApp] := IsObject(q) ? q.name : val, val := ClipKeys[ClipApp]
+        IniWrite, %val%, %iniFile%, Clips, key_%ClipApp%
+    } else if (ClipApp != "off" && kind = "dir") {
+        ClipDirs[ClipApp] := val
+        IniWrite, %val%, %iniFile%, Clips, dir_%ClipApp%
+    }
+    return ClipJson()
+}
+
+ClipJson() {
+    global ClipApp, ClipKeys
+    return "{""app"":""" ClipApp """,""key"":""" JsonEsc(ClipKeys[ClipApp]) """,""dir"":""" JsonEsc(ClipDir()) """,""ff"":" (FfmpegPath() != "" ? 1 : 0) ",""txt"":""" JsonEsc(ClipStatus()) """}"
+}
+
+ClipStatus() {
+    global ClipApp, ClipKeys
+    if (ClipApp = "off")
+        return "Off: rare find messages are sent without a clip."
+    if (ClipKeys[ClipApp] = "")
+        return "Enter the hotkey that saves the last 15 seconds."
+    q := ClipHotkey(ClipKeys[ClipApp])
+    if (!IsObject(q))
+        return q
+    if (ClipDir() = "" || !InStr(FileExist(ClipDir()), "D"))
+        return "Clips folder not found: choose the folder your clips are saved in."
+    if (FfmpegPath() = "")
+        return "Ready, but ffmpeg.exe is missing: clips over 7 MB can not be sent."
+    return "Ready: presses " q.name " 5 seconds after a rare find."
+}
+
+; "ctrl + f8" -> {name: "Ctrl+F8", mods: ["Ctrl"], key: "F8"}, or a text that says what is wrong
+ClipHotkey(t) {
+    mods := [], key := "", name := ""
+    for _, p in StrSplit(StrReplace(t, " "), "+") {
+        if (p = "")
+            continue
+        if (p = "ctrl" || p = "control" || p = "strg")
+            mods.Push("Ctrl"), name .= "Ctrl+"
+        else if (p = "alt")
+            mods.Push("Alt"), name .= "Alt+"
+        else if (p = "shift")
+            mods.Push("Shift"), name .= "Shift+"
+        else if (p = "win" || p = "windows")
+            mods.Push("LWin"), name .= "Win+"
+        else if (key = "")
+            key := p
+        else
+            return "Only one key plus Ctrl, Alt, Shift or Win."
+    }
+    if (key = "")
+        return "Enter a key, for example F8 or Ctrl+F8."
+    if (!RegExMatch(key, "i)^([A-Z0-9]|F([1-9]|1[0-9]|2[0-4])|Numpad([0-9]|Add|Sub|Mult|Div|Dot|Enter)|Home|End|PgUp|PgDn|Insert|Delete|PrintScreen|Pause|ScrollLock|Space|Enter|Tab|Esc|Escape|Backspace|Up|Down|Left|Right)$"))
+        return "'" key "' is not a key I know. Try F8 or Ctrl+F8."
+    StringUpper, key, key, T
+    if (RegExMatch(key, "i)^f\d+$"))
+        StringUpper, key, key
+    if (!mods.Length() && RegExMatch(key, "i)^F[1-4]$"))
+        return "F1 to F4 are used by BMR. Pick another key."
+    if (!mods.Length() && (StrLen(key) = 1 || RegExMatch(key, "i)^(space|enter|esc|escape|tab|up|down|left|right)$")))
+        return key " would also do something in the game. Use an F key or add Ctrl."
+    return {name: name key, mods: mods, key: key}
+}
+
+ClipPress(q) {
+    down := "", up := ""
+    for _, m in q.mods
+        down .= "{" m " down}", up := "{" m " up}" up
+    SendEvent, % down "{" q.key " down}"
+    Sleep, 150                                         ; OBS only looks at the keyboard every few milliseconds
+    SendEvent, % "{" q.key " up}" up
+}
+
+; the folder new clips appear in: the one typed in, otherwise the usual place of that app
+ClipDir() {
+    global ClipApp, ClipDirs
+    if (ClipApp = "off")
+        return ""
+    if (ClipDirs[ClipApp] != "")
+        return RTrim(ClipDirs[ClipApp], "\/")
+    if (ClipApp = "medal") {
+        for _, d in ["C:\Medal\Clips", A_MyDocuments "\..\Videos\Medal\Clips", A_MyDocuments "\..\Videos\Medal"]
+            if (InStr(FileExist(d), "D"))
+                return d
+        return ""
+    }
+    return ObsDir()
+}
+
+; OBS keeps its recording folder in the settings of the profile in use
+ObsDir() {
+    static memo := "", memoT := 0
+    if (memoT && A_TickCount - memoT < 10000)
+        return memo
+    memoT := A_TickCount, memo := "", root := A_AppData "\obs-studio", prof := ""
+    for _, f in ["user.ini", "global.ini"] {
+        IniRead, prof, %root%\%f%, Basic, ProfileDir, %A_Space%
+        if (prof != "")
+            break
+    }
+    best := "", bt := 0
+    Loop, Files, %root%\basic\profiles\*, D
+    {
+        ini := A_LoopFileFullPath "\basic.ini"
+        if (!FileExist(ini))
+            continue
+        IniRead, md, %ini%, Output, Mode, Simple
+        if (md = "Advanced") {
+            IniRead, d, %ini%, AdvOut, RecFilePath, %A_Space%
+        } else
+            IniRead, d, %ini%, SimpleOutput, FilePath, %A_Space%
+        d := RTrim(StrReplace(StrReplace(d, "\\", "\"), "/", "\"), "\")
+        FileGetTime, ft, %ini%
+        if (A_LoopFileName = prof)
+            ft := 99999999999999
+        if (d != "" && ft > bt)
+            best := d, bt := ft
+    }
+    if (best = "" && InStr(FileExist(root), "D")) {   ; nothing set: OBS uses the Videos folder
+        RegRead, best, HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders, My Video
+    }
+    return memo := best
+}
+
+FfmpegPath() {
+    static memo := "", memoT := 0
+    if (memo != "" && FileExist(memo))
+        return memo
+    if (memoT && A_TickCount - memoT < 3000)
+        return ""
+    memoT := A_TickCount
+    for _, f in [A_ScriptDir "\ffmpeg.exe", A_ScriptDir "\ffmpeg\ffmpeg.exe"]
+        if (FileExist(f))
+            return memo := f
+    EnvGet, pth, PATH
+    for _, d in StrSplit(pth, ";", " """)
+        if (d != "" && FileExist(RTrim(d, "\") "\ffmpeg.exe"))
+            return memo := RTrim(d, "\") "\ffmpeg.exe"
+    return ""
+}
+
+ClipFiles(dir) {
+    list := {}
+    Loop, Files, %dir%\*, FR
+        if A_LoopFileExt in mp4,mkv,mov,flv,ts,m4v
+            list[A_LoopFileFullPath] := A_LoopFileSize
+    return list
+}
+
+; starts a clip for a find whose name was first seen at t0 (tick count). Returns the clip, or "" when clips are off.
+ClipStart(t0) {
+    global ClipApp, ClipKeys, ClipJobs
+    if (ClipApp = "off")
+        return ""
+    q := ClipHotkey(ClipKeys[ClipApp])
+    c := {state: "wait", press: t0 + 5000, hot: q, dir: ClipDir(), began: A_TickCount, file: "", src: "", why: "", pass: 1}
+    if (!IsObject(q))
+        c.state := "failed", c.why := "no clip hotkey set"
+    else
+        c.before := (c.dir != "") ? ClipFiles(c.dir) : {}   ; to know afterwards which video is new
+    ClipJobs.Push(c)
+    SetTimer, ClipLabel, 50
+    return c
+}
+
+ClipFail(c, why) {
+    c.state := "failed", c.why := why
+    DebugLog("clip: " why)
+}
+
+ClipStep(c) {
+    global ClipApp
+    now := A_TickCount
+    if (c.state = "wait") {
+        if (now < c.press)
+            return
+        ClipPress(c.hot)
+        c.state := "find", c.t := A_TickCount, c.look := 0
+        DebugLog("clip: pressed " c.hot.name ", " Round((A_TickCount - c.press + 5000) / 1000, 1) " s after the find")
+        if (c.dir = "" || !InStr(FileExist(c.dir), "D"))
+            ClipFail(c, "clips folder not found")
+        return
+    }
+    if (c.state = "find") {
+        if (now < c.look)
+            return
+        c.look := now + 700
+        if (c.src = "") {
+            for f, sz in ClipFiles(c.dir)
+                if (!c.before.HasKey(f) && sz > 50000 && (c.src = "" || sz < c.size))   ; (a split long recording is bigger)
+                    c.src := f, c.size := sz, c.since := now
+            if (c.src = "" && now - c.t > 45000)
+                ClipFail(c, "no new video appeared in " c.dir (ClipApp = "obs" ? " - is the Replay Buffer started in OBS?" : " - is Medal running and recording Roblox?"))
+            return
+        }
+        FileGetSize, sz, % c.src
+        if (sz != c.size) {
+            c.size := sz, c.since := now
+        } else if (now - c.since > 1500) {             ; finished: not growing, and nobody is writing to it any more
+            h := FileOpen(c.src, "r-w")
+            if (IsObject(h)) {
+                h.Close()
+                ClipShrink(c)
+                return
+            }
+        }
+        if (now - c.t > 90000)
+            ClipFail(c, "the clip was never finished: " c.src)
+        return
+    }
+    if (c.state = "shrink") {
+        Process, Exist, % c.pid
+        if (ErrorLevel) {
+            if (now - c.t > 120000) {
+                Process, Close, % c.pid
+                ClipFail(c, "shrinking the clip took too long")
+            }
+            return
+        }
+        FileGetSize, sz, % c.out
+        if (sz > 7800000 && c.pass < 3) {
+            c.pass++
+            ClipShrink(c)
+        } else if (sz > 20000 && sz <= 7800000) {
+            c.file := c.out, c.state := "done"
+            DebugLog("clip: ready, " Round(sz / 1000000, 1) " MB, " Round((now - c.press) / 1000) " s after the hotkey (" c.src ")")
+        } else
+            ClipFail(c, "ffmpeg could not make a small copy of " c.src)
+    }
+}
+
+; the last 15 seconds, at most 720p high, small enough for any Discord server (8 MB)
+ClipShrink(c) {
+    static num := 0
+    ff := FfmpegPath()
+    if (ff = "") {
+        FileGetSize, sz, % c.src
+        if (sz <= 7800000 && RegExMatch(c.src, "i)\.mp4$"))
+            c.file := c.src, c.state := "done"
+        else
+            ClipFail(c, "ffmpeg.exe is missing next to BMR.ahk, and the clip is too big without it (" Round(sz / 1000000) " MB)")
+        return
+    }
+    num := Mod(num + 1, 6)
+    c.out := A_Temp "\bmr_clip_" num "_" c.pass ".mp4", src := c.src, out := c.out
+    if (FileExist(out))
+        FileDelete, %out%
+    br := Round(3500 * 0.7 ** (c.pass - 1))
+    cmd := """" ff """ -hide_banner -loglevel error -nostdin -y -sseof -15.3 -i """ src """ -map 0:v:0 -map 0:a:0? -vf ""scale=-2:'min(720,ih)',fps=60"" -c:v libx264 -preset veryfast -threads 4 -b:v " br "k -maxrate " Round(br * 1.1) "k -bufsize " br "k -pix_fmt yuv420p -c:a aac -b:a 128k -ac 2 -movflags +faststart """ out """"
+    Run, %cmd%, %A_Temp%, Hide UseErrorLevel, pid
+    if (ErrorLevel || !pid) {
+        ClipFail(c, "ffmpeg.exe could not be started")
+        return
+    }
+    Process, Priority, %pid%, BelowNormal
+    c.pid := pid, c.state := "shrink", c.t := A_TickCount
+}
+
+ClipLabel:
+    ClipTick()
+return
+
+ClipTick() {
+    global ClipJobs, ClipWait
+    static busy := false
+    if (busy)
+        return
+    busy := true, i := 1
+    while (i <= ClipJobs.Length()) {
+        c := ClipJobs[i]
+        try ClipStep(c)
+        catch e
+            ClipFail(c, "error: " (IsObject(e) ? e.Message " (line " e.Line ")" : e))
+        if (c.state = "done" || c.state = "failed")
+            ClipJobs.RemoveAt(i)
+        else
+            i++
+    }
+    ; messages that were waiting for their clip
+    i := 1
+    while (i <= ClipWait.Length()) {
+        w := ClipWait[i], c := w.clip
+        if (c.state = "done" || c.state = "failed" || A_TickCount - c.began > 240000) {
+            ClipWait.RemoveAt(i)
+            if (c.state != "done")
+                JS("toast", "No clip: " (c.why != "" ? c.why : "it took too long"), 1)
+            HookRare(w.block, w.rarity, w.hud, w.ping, w.test, w.biome, w.found, (c.state = "done") ? c.file : "")
+        } else
+            i++
+    }
+    if (!ClipJobs.Length() && !ClipWait.Length())
+        SetTimer, ClipLabel, Off
+    busy := false
+}
+
+; the rare find message with the video inside the box. Only Discord's newer message layout can do that.
+RareVideoJson(block, rarity, hud, bio, color, foundT, mention, test) {
+    icon := IconOK(), dot := "  \u2022  "
+    head := "**BMR**\n\ud83c\udf89 **RARE FIND" (test ? " (TEST)" : "") "**"
+    big := "# YOU FOUND\n# " JsonEsc(block) "\n## " JsonEsc(rarity)
+    info := "\ud83c\udf0d **Biome** " JsonEsc(bio) dot "\u2601\ufe0f **Weather** " JsonEsc(hud.weather) dot "\ud83d\udd52 **Time of day** " JsonEsc(TodText(hud))
+        . "\n\ud83c\udf40 **Luck** " JsonEsc((hud.luck != "") ? hud.luck : "Unknown") dot "\u23f0 **Found** <t:" foundT ":R>"
+    top := "{""type"":10,""content"":""" head """},{""type"":10,""content"":""" big """}"
+    if (icon)
+        top := "{""type"":9,""components"":[" top "],""accessory"":{""type"":11,""media"":{""url"":""attachment://bmr.png""}}}"
+    box := top ",{""type"":10,""content"":""" info """},{""type"":12,""items"":[{""media"":{""url"":""attachment://rare.mp4""}}]}"
+        . ",{""type"":10,""content"":""-# BMR v2.0 \u2022 by melonking665 \u2022 <t:" UnixNow() ":f>""}"
+    p := "{""username"":""BMR"",""flags"":32768,""allowed_mentions"":{""parse"":[""users"",""roles""]},""components"":["
+    if (mention != "")
+        p .= "{""type"":10,""content"":""" JsonEsc(mention) """},"
+    return p "{""type"":17,""accent_color"":" color ",""components"":[" box "]}]}"
+}
+
+; ---------- buttons in the Clips tab ----------
+; "Press it": waits for the next key and fills it in
+UI_ClipKey() {
+    global ClipApp
+    if (ClipApp = "off")
+        return "Pick Medal or OBS first"
+    SetTimer, ClipKeyLabel, -50
+    return ""
+}
+
+ClipKeyLabel:
+    clipEnds := "{Esc}{Home}{End}{PgUp}{PgDn}{Insert}{Delete}{PrintScreen}{Pause}{NumpadAdd}{NumpadSub}{NumpadMult}{NumpadDiv}{NumpadDot}"
+    Loop, 24
+        clipEnds .= "{F" A_Index "}"
+    Loop, 10
+        clipEnds .= "{Numpad" (A_Index - 1) "}"
+    Input, clipK, L1 T8 M, %clipEnds%
+    clipE := ErrorLevel
+    clipN := InStr(clipE, "EndKey:") ? SubStr(clipE, 8) : ((clipE = "Max") ? clipK : "")
+    if (clipN = "" || clipN = "Escape" || clipN = "Esc") {
+        JS("toast", "No key pressed", 1)
+        return
+    }
+    clipM := (GetKeyState("Ctrl", "P") ? "Ctrl+" : "") (GetKeyState("Alt", "P") ? "Alt+" : "") (GetKeyState("Shift", "P") ? "Shift+" : "") ((GetKeyState("LWin", "P") || GetKeyState("RWin", "P")) ? "Win+" : "")
+    if (Asc(clipN) > 0 && Asc(clipN) < 27 && StrLen(clipN) = 1)     ; Ctrl+letter arrives as a control character
+        clipN := Chr(Asc(clipN) + 64)
+    UI_SetClip("key", clipM clipN)
+    JS("clipState", ClipJson())
+return
+
+UI_ClipBrowse() {
+    global ClipApp
+    if (ClipApp = "off")
+        return "Pick Medal or OBS first"
+    SetTimer, ClipBrowseLabel, -50
+    return ""
+}
+
+ClipBrowseLabel:
+    clipStartDir := ClipDir()
+    FileSelectFolder, clipD, *%clipStartDir%, 0, The folder where your clips are saved
+    if (clipD != "") {
+        UI_SetClip("dir", clipD)
+        JS("clipState", ClipJson())
+    }
+return
+
+; "Test clip": presses the hotkey now and sends a test message with whatever was clipped
+UI_ClipTest() {
+    global ClipApp, ClipKeys, ClipWait
+    if (ClipApp = "off")
+        return "Pick Medal or OBS first"
+    q := ClipHotkey(ClipKeys[ClipApp])
+    if (!IsObject(q))
+        return q
+    if (!HookValid())
+        return "Enter your webhook in the Webhook tab first"
+    if (ClipWait.Length())
+        return "A clip is already being made"
+    c := ClipStart(A_TickCount - 4500)
+    lk := BlockLookup("Geode")
+    ClipWait.Push({clip: c, block: IsObject(lk) ? lk.name : "Geode", rarity: IsObject(lk) ? lk.rarity : "1/4,750,000", hud: {weather: "Clear", tod: "Night", clock: "00:29", luck: "x3.36", biome: "overworld"}, ping: false, test: true, biome: "overworld", found: UnixNow()})
+    return ""
+}
+; ------------------------------ WATCH ONLY: NO COLLECTING, READING IN THE BACKGROUND ------------------------------
+; "Collect blocks" off: BMR only looks. It never clicks or brings Roblox to the front, and reads the picture of
+; the Roblox window itself, so other windows may cover it. (A minimised Roblox draws nothing, so nothing can be read.)
+
+LoadWatch() {
+    global
+    local v
+    IniRead, v, %iniFile%, Macro, collect, 1
+    CollectOn := (v = 0) ? 0 : 1
+    IniRead, v, %iniFile%, Macro, stay, 1
+    StayOn := (v = 0) ? 0 : 1
+}
+
+UI_SetWatch(kind, val) {
+    global CollectOn, StayOn, iniFile
+    val := val ? 1 : 0
+    if (kind = "collect")
+        CollectOn := val
+    else if (kind = "stay")
+        StayOn := val
+    else
+        return
+    IniWrite, %val%, %iniFile%, Macro, %kind%
+}
+
+WatchJson() {
+    global CollectOn, StayOn
+    return "{""collect"":" (CollectOn ? 1 : 0) ",""stay"":" (StayOn ? 1 : 0) "}"
+}
+
+; true while BMR only looks (not collecting, not on a shop trip, not rejoining)
+Watching() {
+    global running, CollectOn, Collecting, ShopNow, Rejoining
+    return running && !CollectOn && !Collecting && !ShopNow && !Rejoining
+}
+
+WatchStatus() {
+    global running, paused, CollectOn, BackState
+    if (!running)
+        return CollectOn ? "Collects blocks when started." : "Only watches when started."
+    if (paused)
+        return "Paused."
+    if (!Watching())
+        return CollectOn ? "Collecting blocks." : "Busy in the game."
+    if (WinActive("ahk_exe RobloxPlayerBeta.exe"))
+        return "Watching Roblox."
+    if (BackState = "min")
+        return "Roblox is minimised: can't read it."
+    if (BackState = "size")
+        return "Roblox must be fullscreen to read it."
+    if (BackState = "black" || BackState = "hung")
+        return "Can't see the Roblox window."
+    return "Watching in the background."
+}
+
+; the main loop's part when it is not collecting
+WatchLoop() {
+    global CollectOn, CycleStart
+    StayConnected(true)
+    Loop
+    {
+        CycleStart := A_TickCount                      ; no resets here, so no failsafe either
+        if (CollectOn)
+            return
+        Wait(500)
+        StayConnected()
+    }
+}
+
+; Roblox disconnects after 20 minutes without input. After 15 minutes Roblox gets a tiny camera nudge (left, right)
+; and the window that was in use comes back straight away. Waits for a moment without typing, at most 3 minutes.
+StayConnected(reset := false) {
+    global StayOn, paused
+    static last := 0
+    if (reset || !last || (WinActive("ahk_exe RobloxPlayerBeta.exe") && A_TimeIdlePhysical < 1000)) {
+        last := A_TickCount                            ; playing by hand counts too
+        return
+    }
+    idle := A_TickCount - last
+    if (!StayOn || paused || idle < 900000 || (A_TimeIdlePhysical < 3000 && idle < 1080000))
+        return
+    last := A_TickCount
+    back := WinExist("A")
+    WinGet, mm, MinMax, ahk_exe RobloxPlayerBeta.exe
+    EnsureRoblox()
+    if (!WinActive("ahk_exe RobloxPlayerBeta.exe"))
+        return
+    for _, k in ["Left", "Right"] {
+        KeySend("{" k " down}")
+        Sleep, 60
+        KeySend("{" k " up}")
+        Sleep, 40
+    }
+    if (mm = -1)
+        WinMinimize, ahk_exe RobloxPlayerBeta.exe
+    ReturnTo(back)
+    DebugLog("stay connected: nudged the camera")
+}
+
+ReturnTo(hwnd) {
+    if (hwnd && WinExist("ahk_id " hwnd) && !WinActive("ahk_id " hwnd))
+        try WinActivate, ahk_id %hwnd%
+}
+
+; ---------- where every screen read gets its picture from ----------
+; normally the screen; while watching with another window in front: the picture of the Roblox window
+ScrDC() {
+    global BackForce, BackDC, BackT
+    if (BackForce || (Watching() && !WinActive("ahk_exe RobloxPlayerBeta.exe"))) {
+        if (!BackDC || A_TickCount - BackT > 150)
+            BackGrab()
+        if (BackDC)
+            return BackDC
+    }
+    return DllCall("GetDC", "Ptr", 0, "Ptr")
+}
+
+ScrFree(dc) {
+    global BackDC
+    if (dc != BackDC)
+        DllCall("ReleaseDC", "Ptr", 0, "Ptr", dc)
+}
+
+; is there a usable picture of the covered Roblox window?
+BackOk() {
+    global BackState, BackT
+    static said := ""
+    if (A_TickCount - BackT > 150)
+        BackGrab()
+    if (BackState != said) {
+        said := BackState
+        DebugLog("background reading: " (BackState = "ok" ? "the Roblox window can be read" : (BackState = "min" ? "Roblox is minimised" : (BackState = "size" ? "Roblox is not fullscreen" : "the Roblox window can not be read (" BackState ")"))))
+        if (BackState != "ok" && BackState != "none")
+            JS("toast", WatchStatus(), 1)
+    }
+    return BackState = "ok"
+}
+
+; copies the Roblox window into BackDC, brought to screen size. BackState: ok / min / size / black / hung / none
+BackGrab() {
+    global BackDC, BackT, BackState
+    static bmp := 0, bits := 0, dark := 0
+    if (!BackDC) {
+        BackDC := DllCall("CreateCompatibleDC", "Ptr", 0, "Ptr")
+        bmp := BackBitmap(BackDC, A_ScreenWidth, A_ScreenHeight, bits)
+        DllCall("SelectObject", "Ptr", BackDC, "Ptr", bmp, "Ptr")
+    }
+    BackT := A_TickCount
+    hw := WinExist("ahk_exe RobloxPlayerBeta.exe")
+    if (!hw)
+        return BackState := "none"
+    if (DllCall("IsIconic", "Ptr", hw))
+        return BackState := "min"
+    if (DllCall("IsHungAppWindow", "Ptr", hw))
+        return BackState := "hung"
+    VarSetCapacity(rc, 16, 0)
+    DllCall("GetClientRect", "Ptr", hw, "Ptr", &rc)
+    cw := NumGet(rc, 8, "Int"), ch := NumGet(rc, 12, "Int")
+    if (cw < 640 || ch < 360 || Abs(cw / ch - A_ScreenWidth / A_ScreenHeight) > 0.03)
+        return BackState := "size"
+    if (cw = A_ScreenWidth && ch = A_ScreenHeight)
+        got := PrintGame(hw, BackDC)
+    else {
+        dcT := DllCall("CreateCompatibleDC", "Ptr", 0, "Ptr"), bitsT := 0
+        bmT := BackBitmap(dcT, cw, ch, bitsT), obT := DllCall("SelectObject", "Ptr", dcT, "Ptr", bmT, "Ptr")
+        got := PrintGame(hw, dcT)
+        DllCall("SetStretchBltMode", "Ptr", BackDC, "Int", 4), DllCall("SetBrushOrgEx", "Ptr", BackDC, "Int", 0, "Int", 0, "Ptr", 0)
+        DllCall("StretchBlt", "Ptr", BackDC, "Int", 0, "Int", 0, "Int", A_ScreenWidth, "Int", A_ScreenHeight, "Ptr", dcT, "Int", 0, "Int", 0, "Int", cw, "Int", ch, "UInt", 0x00CC0020)
+        DllCall("SelectObject", "Ptr", dcT, "Ptr", obT), DllCall("DeleteObject", "Ptr", bmT), DllCall("DeleteDC", "Ptr", dcT)
+    }
+    DllCall("GdiFlush")
+    ; a completely black picture means that Windows could not get at the game's picture
+    lit := false, n := A_ScreenWidth * A_ScreenHeight, i := n // 400
+    while (i < n) {
+        if (NumGet(bits + i * 4, "UInt") & 0xFFFFFF) {
+            lit := true
+            break
+        }
+        i += n // 397
+    }
+    dark := (got && lit) ? 0 : dark + 1
+    if (!dark)
+        return BackState := "ok"
+    return BackState := (dark >= 5) ? "black" : "wait"         ; a loading screen may be black for a moment
+}
+
+; Windows copies the window's picture, also when it is covered. 3 = only the inside, including 3D content.
+PrintGame(hw, dc) {
+    return DllCall("PrintWindow", "Ptr", hw, "Ptr", dc, "UInt", 3)
+}
+
+BackBitmap(dc, w, h, ByRef bits) {
+    VarSetCapacity(bi, 40, 0), bits := 0
+    NumPut(40, bi, 0, "UInt"), NumPut(w, bi, 4, "Int"), NumPut(-h, bi, 8, "Int"), NumPut(1, bi, 12, "UShort"), NumPut(32, bi, 14, "UShort")
+    return DllCall("CreateDIBSection", "Ptr", dc, "Ptr", &bi, "UInt", 0, "Ptr*", bits, "Ptr", 0, "UInt", 0, "Ptr")
+}
+
+; ---------- "While tabbed out" button (Tests tab) ----------
+UI_BackTest() {
+    global running, NavBusy, TestBusy
+    if (running || NavBusy || TestBusy)
+        return "Stop the macro first"
+    SetTimer, BackTestLabel, -5000
+    return ""
+}
+
+BackTestLabel:
+    TestBusy := true, BackForce := true
+    try {
+        Loop, 6
+        {
+            BackT := 0
+            BackGrab()
+            if (BackState != "wait")
+                break
+            Sleep, 200
+        }
+        backWhere := WinActive("ahk_exe RobloxPlayerBeta.exe") ? "Roblox was in front" : "Roblox was in the background"
+        if (BackState = "ok") {
+            CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_background.png", 0.5)
+            backH := ReadHud(true)
+            backR := (backH.biome != "" || backH.tod != "Unknown") ? "works. Biome: " (backH.biome != "" ? BName[backH.biome] : "Unknown") ", weather: " backH.weather ", time: " TodText(backH) ", luck: " (backH.luck != "" ? backH.luck : "Unknown") : "got a picture, but could not read the icons (see debug_background.png)"
+        } else
+            backR := {none: "Roblox is not open", min: "Roblox is minimised, that can not be read", size: "Roblox must be fullscreen"}[BackState]
+        if (backR = "")
+            backR := "Windows does not show BMR the Roblox window (" BackState ")"
+    } catch backE
+        backR := "error: " (IsObject(backE) ? backE.Message " (line " backE.Line ")" : backE)
+    BackForce := false, TestBusy := false
+    DebugLog("background test (" backWhere "): " backR)
+    JS("toast", "Background test: " backR, InStr(backR, "works") ? 0 : 1)
+    JS("testDone", "Background test, " backWhere ": " backR)
+return
