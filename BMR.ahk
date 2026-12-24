@@ -4481,28 +4481,32 @@ NavCode() {
     if (p)
         return p
     if (A_PtrSize = 8) {
-        b := "QVeJyEmJ0kFWRYnOQVVBVFVXVlNIg+xYTImEJLAAAABEi6Qk0AAAAEiLrCTYAAAATIu8JOAAAACFyXVCRA+vtCTAAAAAMdJFifBBOdAPjvIEAABFD7ZMkgFBD7YMkkiLnCSwAAAAQo0MSUUPtkySAkQBycH5AogME0j/wuvMg/kCD4XtAQAA"
-        b .= "i0UMRIttCEG4////f0Ux27n///9/MduJRCRAQo0EpQAAAABImEiJRCQoQo0EjQAAAABImEiJRCQgRDlsJEAPjFIBAACLRQSLVQCJRCQcOVQkHA+MNgEAAEiLhCTIAAAARA+/CA+/QAJBAdFEAehEic8Jxw+IDgEAAEONNAxEOfYPjwEBAABB"
-        b .= "jTQEO7QkwAAAAA+P8AAAAP/ASWP8TWPJx0QkGAEAAABBD6/GSIl8JBBEicdImEwByEUxyUQ5wQ9N+UiJRCQIiXwkREQ5ZCQYfW1Ii0QkEEiLfCQIvgEAAABIA7wksAAAAEwB0EiJfCQ4SIlEJDBIi0QkMA+2PDBIi0QkOA+2BDApx4n499gP"
-        b .= "SfhIg8YEQQH5QTn0f9lIi3wkKEiLRCQgSAF8JBBIAUQkCEQ5TCREfAeDRCQYBOuMRDnJfhyJ0CnYRInrRCnbD6/AD6/bAdiD+BB+JUGJyOsgRTnIfiOJ0ESJ7inYRCneD6/AD6/2AfCD+BFFD03B6whEiclFieuJ0//C6cD+//9B/8Xpo/7/"
-        b .= "/0GNRCQCQbkEAAAAQYkfmUWJXwRB9/kPr8BBicGFwHUGQbkBAAAAiciZQff5QYlHCLjnAwAAQYH4////f3QHRInAmUH3+UGJRwyB+f///38PlcDpzgIAAIP5A3VaTIuEJLAAAABNY8wxyUQ54X0+MdJIi4QkyAAAAEiLnCTIAAAAD79AAkQP"
-        b .= "vxsByEEPr8YB0EQB2EiYQYoEAkGIBBBI/8JBOdR/y//BTQHI6724AQAAAOlyAgAAi0UQMdLHRCQQwL3w/4lEJCCLRRSJRCQ4i0UYSYkXiUQkREFrxAZJiVcIRItdCIlEJDBBjUH+iUQkSIuEJMAAAACD6AKJRCRMRDldDA+MEgIAAItdADld"
-        b .= "BA+M+gEAADHATIuMJMgAAABFMe0x/4lEJECJRCQciUQkCEQ5ZCQID42BAQAARQ+/AUEPv0ECQQHYRAHYQYP4AQ+OWwEAAIP4AQ+OUgEAAEQ5RCRID45HAQAAOUQkTA+OPQEAAEEPv1EIRQ+/UQpCjTQCQY0MAol0JBgJzg+IHwEAAESJxinW"
-        b .= "icJEKdJBifJBCdIPiAkBAABEi1QkGDl0JBhED0zWRTnyD43zAAAAOdFBidJED03RRDuUJMAAAAAPjdwAAABBD6/GTWPARQ+/UQRImEwBwEUPv0EGSAOEJLAAAABFD6/GRQHCRA+2AESJVCQoTWPSRg+2FBBEOhBFD0LQRItEJChB99hNY8BG"
-        b .= "D7YEAItEJBhFOcJFD03CQQ+vzkEPr9YBwUiLhCSwAAAAAfJIY8mDfCREAEhj0g+2DAhED7YUEHQXi0QkCL4OAAAAmff+/8iD+AJED0PR6wdBOcpED0zRRSnQ/8dEOUQkOH8G/0QkHOsDQf/FuOz///9BOcBED0zAuDwAAABBOcBED0/AQ41E"
-        b .= "LQBEAUQkQEQ54H9V/0QkCEmDwQzpdP7//0ONRC0ARDngfz5rxwqLdCQwOfB8M2lEJBzoAwAAmff/icFrRCRACpn3/2vRZAHCOVQkEH0TQYkfRYlfBEGJTwhBiUcMiVQkEItEJCABw+n9/f//i0QkIEEBw+nk/f//gXwkEMG98P8PncAPtsBI"
-        b .= "g8RYW15fXUFcQV1BXkFfw5CQkJCQkJCQkJA="
+        b := "QVeJyEmJ0kFWRYnOQVVBVFVXVlNIg+xYTImEJLAAAABEi7wk0AAAAEyLpCTYAAAASIusJOAAAACFyXVCRA+vtCTAAAAAMdJFifBBOdAPjvUFAABFD7ZMkgFBD7YMkkiLvCSwAAAAQo0MSUUPtkySAkQBycH5AogMF0j/wuvMg/kCD4XwAQAA"
+        b .= "QYtEJAxFi2wkCEUx2zHbQbj///9/uf///3+JRCRAQo0EvQAAAABImEiJRCQgQo0EjQAAAABImEiJRCQoRDlsJEAPjFUBAABBi0QkBEGLFCSJRCQcOVQkHA+MNgEAAEiLhCTIAAAARA+/CA+/QAJBAdFEAehEic8Jxw+IDgEAAEONNA9EOfYP"
+        b .= "jwEBAABBjTQHO7QkwAAAAA+P8AAAAP/ASWP/TWPJx0QkGAEAAABBD6/GSIl8JBBEicdImEwByEUxyUQ5wQ9N+UiJRCQIiXwkREQ5fCQYfW1Ii0QkEEiLfCQIvgEAAABIA7wksAAAAEwB0EiJfCQ4SIlEJDBIi0QkMA+2PDBIi0QkOA+2BDAp"
+        b .= "x4n499gPSfhIg8YEQQH5QTn3f9lIi3wkIEiLRCQoSAF8JBBIAUQkCEQ5TCREfAeDRCQYBOuMRDnJfhyJ0CnYRInrRCnbD6/AD6/bAdiD+BB+JUGJyOsgRTnIfiOJ0ESJ7inYRCneD6/AD6/2AfCD+BFFD03B6whEiclFieuJ0//C6cD+//9B"
+        b .= "/8XpoP7//0GNRwJBuQQAAACJXQCZRIldBEH3+Q+vwEGJwYXAdQZBuQEAAACJyJlB9/mJRQi45wMAAEGB+P///390B0SJwJlB9/mJRQyB+f///38PlcDpzgMAAIP5A3VUTIuEJLAAAABNY88xyUQ5+Q+NugAAADHSSIuEJMgAAABIi5wkyAAA"
+        b .= "AA+/QAJED78bAchBD6/GAdBEAdhImEGKBAJBiAQQSP/CQTnXf8v/wU0ByOu5QYt8JBCD+QQPhfUAAABFMcCNVwFMiUUAQYtMJAjraUEPvxtBD79DAjH2RAHDAchBid1BCcV5dWZBg3sEAA+ElwAAAIH+vQAAAH8MQf/CRDnSD46aAAAA/8dJ"
+        b .= "g8MGRDn/fL1FOcpEicpEiUUAQQ9N0olNBIXSdXoxyYlNCLgBAAAA6fICAAD/wUE5TCQMfGdFiwQkRTlEJAR87EyLnCTIAAAARTHJRTHSMf/rsUE53n4iOYQkwAAAAH4ZQQ+vxgHYSIucJLAAAABImA+2NAPpZP///zH26V3///+B/oIAAAAP"
+        b .= "jnH///9B/8FEOcrpYP///0H/wOudiVUIQTlUJBDpbwIAAEGLRCQUMdLHRCQcwL3w/4lEJDhBi0QkGEiJVQCJRCREQWvHBkiJVQhFi1wkCIlEJDBBjUH+iUQkSIuEJMAAAACD6AKJRCRMRTlcJAwPjBUCAABBixwkQTlcJAQPjP4BAAAxwEyL"
+        b .= "jCTIAAAARTHtiUQkCIlEJCCJRCRAiUQkGEQ5fCQYD42DAQAARQ+/AUEPv0ECQQHYRAHYQYP4AQ+OXQEAAIP4AQ+OVAEAAEQ5RCRID45JAQAAOUQkTA+OPwEAAEEPv1EIRQ+/UQpCjTQCQY0MAol0JBAJzg+IIQEAAESJxinWicJEKdJBifJB"
+        b .= "CdIPiAsBAABEi1QkEDl0JBBED0zWRTnyD431AAAAOdFBidJED03RRDuUJMAAAAAPjd4AAABBD6/GTWPARQ+/UQRImEwBwEUPv0EGSAOEJLAAAABFD6/GRQHCRA+2AESJVCQoTWPSRg+2FBBEOhBFD0LQRItEJChB99hNY8BGD7YEAItEJBBF"
+        b .= "OcJFD03CQQ+vzkEPr9YBwUiLhCSwAAAAAfJIY8mDfCREAEhj0g+2DAhED7YUEHQXi0QkGL4OAAAAmff+/8iD+AFBD0bK6wdEOdFBD0zK/0QkCEEpyEQ5RCQ4fwb/RCRA6wNB/8W47P///0E5wEQPTMC4PAAAAEE5wEQPT8BDjUQtAEQBRCQg"
+        b .= "RDn4f1n/RCQYSYPBDOly/v//Q41ELQBEOfh/QmtEJAgKi3QkMDnwfDVpRCRA6AMAAJn3fCQIicFrRCQgCpn3fCQIa9FkAcI5VCQcfRGJXQBEiV0EiU0IiUUMiVQkHAH76ff9//9BAfvp4P3//4F8JBzBvfD/D53AD7bASIPEWFteX11BXEFd"
+        b .= "QV5BX8OQkJCQkJCQ"
     } else {
-        b := "VYnlV1ZTg+xEi0UIhcB1N4tdFA+vXRgx0jnTD46fBAAAi3UMi30MD7Z0lgEPtgyXAfYB8Q+2dJcCAfGLdRDB+QKIDBZC69KD+AIPhdQBAACLRSQxycdF8P///38x9olN6L////9/i1gIi0AMiUXMi0UgweACiUXIi0UUweACiUXUOV3MD4w+"
-        b .= "AQAAi0UkiwCJReyLRSSLQASJRdCLVew5VdAPjBsBAACLRRwPvxCLRewBwotFHInRD79AAgHYCcEPiPUAAACLTSAB0TtNFA+P5wAAAItNIAHBO00YD4/ZAAAAQA+vRRSLTfDHReABAAAAAdCJRdyLRSCJRdgxwDl98A9Mz4lNuItN4DtNIH1e"
-        b .= "i03YA00Mx0XkAQAAAIlNxItN3ANNEIlNvItN5ItVxA+2FAqJVcCLVbwPthQKi03AKdGJyvfaD0nKg0XkBAHIi03kOU0gf9KLTcgBTdiLTdQBTdw5Rbh8BoNF4ATrmjlF8H4ei03oi1XsKcqJ2SnxD6/SD6/JAcqD+hB+JYt98OsgOcd+J4tN"
-        b .= "6ItV7CnKidkp8Q+v0g+vyQHKg/oRD0346wuJRfCLReyJ3olF6P9F7OnZ/v//Q+m5/v//i0UguwQAAACNSAKJyJn3+4td6InBD6/Ii0UoiRiJcASFyXUFuQEAAACLRfCLdSiZ9/mJRgi45wMAAIH/////f3QFifiZ9/mLdSiJRgyBffD///9/"
-        b .= "D5XA6ZkCAACD+AN1STH2Mck7TSB9Not9EDHAAfeJffCLfRyLXQwPv1cCAcMPvz8Byg+vVRQB04oUO4t98IgUB0A5RSB12kEDdSDrxbgBAAAA6U4CAACLRSQx0sdF0MC98P+LQBCJRcSLRSSLQBSJRbyLRSSLQBiJRbiLRSiJUAiJUAyJUASJ"
-        b .= "EItFJItACIlF6GtFIAaJRcCLRRSD6AKJRbCLRSSLfeg5eAwPjOcBAACLRSSLAIlF7ItFJItd7DlYBA+MxQEAAItFHIlF8DHAiUXgiUXkiUXIiUXMiUXUi0UYg+gCiUW0i0XUO0UgD41BAQAAi0Xwi3XoD78Qi0XsAcKLRfAPv0ACAfCD+gEP"
-        b .= "jhUBAACD+AEPjgwBAAA5VbAPjgMBAAA5RbQPjvoAAACLdfCLffAPv04ID79fCo00EYl13It93I00Awn3D4jYAAAAidcpz4nBKdmJ+4l92AnLD4jDAAAAOX3cifsPTV3cO10UD42xAAAAOc6Jyw9N3jtdGA+NoQAAAItd8A+vRRQPv3sGD699"
-        b .= "FAHQD79TBANFEA+2GAHXD7YUODjaD0LT998PtgQ4OcIPTcIPr3UUD69NFInHi0XcA0UQD7YcMItF2ANFEIN9uAAPtgwIdBSLRdS+DgAAAJn3/kiD+AIPQ8vrBTnZD0zL/0XkKc85fbx/Bf9FzOsD/0XguOz///85xw9M+Lg8AAAAOccPT/iL"
-        b .= "ReABfcgBwDtFIH9Z/0XUg0XwDOmz/v//i0XgAcA7RSB/Q2tF5AqLdcA58Hw4aUXM6AMAAJn3feSJwWtFyAqZ933ka9FkAcI5VdB9GYt9KItd7IlV0Ikfif6LfeiJTgiJfgSJRgyLfcQBfezpLP7//4t1xAF16OkK/v//gX3Qwb3w/w+dwA+2"
-        b .= "wIPERFteX13D"
+        b := "VYnlV1ZTg+xMi0UIi3UohcB1N4tdFA+vXRgx0jnTD464BQAAi3UMi30MD7Z0lgEPtgyXAfYB8Q+2dJcCAfGLdRDB+QKIDBZC69KD+AIPheUBAACLRSTHRfD///9/v////3+LWAiLQAyJRciLRSDB4AKJRcSLRRTB4AKJRdAxwIlF5IlF6Dld"
+        b .= "yA+MVAEAAItFJIsAiUXsi0Uki0AEiUXMi1XsOVXMD4wxAQAAi0UcD78Qi0XsAcKLRRyJ0Q+/QAIB2AnBD4gLAQAAi00gAdE7TRQPj/0AAACLTSABwTtNGA+P7wAAAEAPr0UUi03wx0XUAQAAAAHQiUXci0UgiUXYMcA5ffAPTM+JTbSLTdQ7"
+        b .= "TSB9YYtN2ANNDMdF4AEAAACJTcCLTdwDTRCJTbiLVeCLTcAPtgwRi1W4iU28i03gD7YUCotNvCnRicr32g9JyoNF4AQByItN4DlNIH/Pi03Ei1XQAU3YAVXcOUW0fAaDRdQE65c5RfB+J4tN6ItV7CnKidmJVeiLVeQp0YtV6A+vyQ+v0gHK"
+        b .= "g/oQfi6LffDrKTnHfjGLTeiLVewpyonZiVXgi1XkKdGLVeAPr8kPr9IByoP6EQ9N+OsMiUXwi0XsiV3kiUXo/0Xs6cP+//9D6aP+//+LRSC7BAAAAI1IAonImff7icEPr8iLReiJBotF5IlGBIXJdQW5AQAAAItF8Jn3+YlGCLjnAwAAgf//"
+        b .= "//9/dAWJ+Jn3+YlGDIF98P///38PlcDpoQMAAIP4A3VDMfYxyTtNIA+NwwAAAIt9EDHAAfeJffCLXRwPv1MCD787i10MAcoPr1UUAcMB04oUO4t98IgUB0A5RSB12kEDdSDrwYtdJIt7EIl9yIP4BA+FAwEAADHJR4lOBIkOi0sI63kPvxOL"
+        b .= "RfAB0DHSiUXgD79DAolV5ItV4AHICcIPiYMAAABmg3sEAA+EogAAAIF95L0AAAB/Dv9F7ItF7DnHD46jAAAA/0Xcg8MGi0XcO0UgfK+LXeiLRfCJTgQ5XeyJ3w9NfeyJBoX/dX0xyYlOCLgBAAAA6cUCAABBi0UkOUgMfGqLRSSLAIlF8ItF"
+        b .= "JItd8DlYBHzkMcCLXRyJReiJReyJRdzrpYtV4DlVFH4YOUUYfhMPr0UUA1UQD7YEAolF5Old////McCJReTpU////4F95IIAAAAPjmj/////ReiLRejpVf////9F8OueiX4IOXgQ6UECAACLRSQx0sdFzMC98P+LQBSJRbSLRSSLQBiJVgyJ"
+        b .= "VgiJRbCLRSSJVgSJFotACIlF6GtFIAaJRbiLRRSD6AKJRaiLRSSLfeg5eAwPjOwBAACLRSSLAIlF7ItFJIt97Dl4BA+MygEAAItFHIlF8DHAiUXgiUXkiUXAiUXEiUXQi0UYg+gCiUWsi0XQO0UgD41LAQAAi0Xwi33oD78Qi0XsAcKLRfAP"
+        b .= "v0ACAfiD+gEPjh8BAACD+AEPjhYBAAA5VagPjg0BAAA5RawPjgQBAACLXfAPv0sID79bCo08EYl93I08A4l92It93At92A+I4QAAAInXKc+JwSnZifuJfdQJyw+IzAAAADl93In7D01d3DtdFA+NugAAAItd2DlN2A9M2TtdGA+NqAAAAItd"
+        b .= "8A+vRRQPv3sGD699FAHQD79TBANFEA+2GAHXD7YUODjaD0LT998PtgQ4OcIPTcKLVdgPr1UUD69NFIlFvItF3ANFEA+2HBCLRdQDRRCDfbAAD7YMCHQUi0XQvw4AAACZ9/9Ig/gBD0bZ6wU5yw9M2Yt9vP9F5CnfOX20fwX/RcTrA/9F4Ljs"
+        b .= "////OccPTPi4PAAAADnHD0/4i0XgAX3AAcA7RSB/VP9F0INF8Azpqf7//4tF4AHAO0Ugfz5rReQKi324Ofh8M2lFxOgDAACZ933kicFrRcAKmfd95GvRZAHCOVXMfRSLXeyLfeiJTgiJRgyJHol+BIlVzItdyAFd7Okn/v//i13IAV3o6QX+"
+        b .= "//+BfczBvfD/D53AD7bAg8RMW15fXcM="
     }
     len := 0
     DllCall("crypt32\CryptStringToBinaryW", "WStr", b, "UInt", 0, "UInt", 1, "Ptr", 0, "UInt*", len, "Ptr", 0, "Ptr", 0)
@@ -4752,6 +4756,85 @@ NavKeys(want) {
     cur := want
 }
 
+; ---------- the "E ..." bubble ----------
+; Reads the word next to the E: "view" (the crate shop), "talk" (the NPC next to it) or "" (no bubble).
+; E is only ever pressed when this says "view".
+NavPrompt() {
+    static V := "", K := "", hs := 0
+    if (!IsObject(V) || hs != A_ScreenHeight)
+        V := NavWord(1), K := NavWord(2), hs := A_ScreenHeight
+    q := A_ScreenHeight / 1440
+    img := NavGrab(A_ScreenWidth / 2 - 340 * q, A_ScreenHeight / 2 - 260 * q, 680 * q, 420 * q)
+    if (!IsObject(img))
+        return ""
+    v0 := NavWordMiss(img, V), k0 := NavWordMiss(img, K)
+    if (v0 <= 6 && k0 > 9)
+        return "view"
+    return (k0 <= 9) ? "talk" : ""
+}
+
+; how many of the 60 white or 60 dark check points of the word are wrong, at the best place (13 = not there)
+NavWordMiss(img, W) {
+    VarSetCapacity(win, 20, 0), VarSetCapacity(out, 16, 0)
+    for i, n in [0, img.w - 1, 0, img.h - 1, 12]
+        NumPut(n, win, (i - 1) * 4, "Int")
+    ok := DllCall(NavCode(), "Int", 4, "Ptr", 0, "Ptr", img.g, "Int", img.w, "Int", img.h, "Ptr", W.GetAddress("p"), "Int", 120, "Ptr", &win, "Ptr", &out, "Cdecl Int")
+    return ok ? NumGet(out, 8, "Int") : 13
+}
+
+; check points of the word (x, y from its middle at 1440p, 1 = white / 0 = dark), scaled to this screen
+NavWord(which) {
+    if (which = 1) {
+        s := "-20,13,1 63,8,0 56,-14,1 -62,-21,0 -55,-14,1 -7,26,0 13,-14,1 -55,26,0 33,14,1 -11,-21,0 -17,-14,1 34,-21,0 -47,12,1 30,25,0 7,13,1 -29,6,0 -36,-6,1 65,-21,0 52,6,1 -62,3"
+        s .= ",0 29,-4,1 -39,-21,0 -2,-3,1 52,26,0 14,0,1 -34,26,0 -51,-1,1 11,24,0 -20,-1,1 65,-6,0 42,-5,1 48,-21,0 -5,9,1 65,22,0 1,-14,1 -21,24,0 -38,5,1 41,18,0 26,-14,1 -62,16,0 "
+        s .= "36,4,1 -29,17,0 54,-4,1 -45,24,0 -32,-14,1 -62,-7,0 49,14,1 21,21,0 15,14,1 41,-15,0 6,0,1 2,25,0 -17,6,1 -48,-21,0 45,4,1 -43,-13,0 -5,-10,1 39,26,0 29,5,1 -54,18,0 -40,"
+        s .= "13,1 -57,9,0 0,14,1 60,16,0 -52,-8,1 -14,22,0 -20,-8,1 -62,24,0 -48,5,1 64,1,0 7,-13,1 65,-14,0 -4,3,1 59,26,0 -43,8,1 46,22,0 -36,0,1 -28,24,0 40,0,1 17,26,0 47,9,1 40,-"
+        s .= "21,0 27,-9,1 -34,20,0 53,-9,1 24,26,0 51,1,1 -31,12,0 34,9,1 65,13,0 1,1,1 57,21,0 -34,-10,1 -39,24,0 -17,-5,1 -61,-2,0 30,11,1 -62,10,0 52,11,1 -50,23,0 -4,-14,1 -44,-18"
+        s .= ",0 28,0,1 -57,14,0 -39,9,1 -59,20,0 -4,13,1 36,22,0 -2,-7,1 44,-19,0 10,0,1 36,-17,0 -17,2,1 -9,22,0 -20,9,1 26,22,0 11,13,1 -3,24,0 -20,-12,1 -17,26,0"
+    } else {
+        s := "12,13,1 22,24,0 -58,-14,1 -65,-20,0 54,-14,1 65,-20,0 -29,14,1 -34,27,0 -16,-14,1 -8,-20,0 55,14,1 65,27,0 9,-12,1 28,-19,0 35,1,1 -65,14,0 -9,6,1 -33,-4,0 -37,-12,1 -6,2"
+        s .= "5,0 -48,6,1 58,3,0 -25,-1,1 18,1,0 38,-14,1 44,21,0 6,1,1 46,-20,0 38,14,1 -52,27,0 25,13,1 -57,-2,0 47,4,1 -27,-20,0 -48,-7,1 -21,18,0 -12,-4,1 -3,-6,0 -20,8,1 8,27,0 47"
+        s .= ",-6,1 -65,27,0 -5,14,1 18,-12,0 -46,14,1 65,-7,0 -22,-9,1 34,27,0 -45,-14,1 65,12,0 35,-7,1 54,26,0 -27,6,1 -43,22,0 6,9,1 -16,27,0 42,-1,1 26,-6,0 6,-6,1 -65,4,0 -45,-1,"
+        s .= "1 -56,18,0 38,7,1 -57,9,0 51,9,1 -25,27,0 -52,-12,1 -65,-6,0 18,14,1 -36,4,0 -14,-9,1 26,4,0 -14,8,1 16,-20,0 -11,1,1 -3,-14,0 7,14,1 2,22,0 50,-10,1 -13,20,0 9,5,1 65,1,"
+        s .= "0 37,-3,1 15,25,0 -7,10,1 58,-4,0 9,-3,1 65,20,0 -45,9,1 25,-13,0 35,10,1 -62,21,0 -41,-13,1 41,27,0 -20,-13,1 30,22,0 -23,-5,1 -1,-20,0 46,-2,1 19,-6,0 39,2,1 -58,26,0 -"
+        s .= "28,10,1 48,27,0 -48,-11,1 22,-20,0 35,-11,1 65,-14,0 -48,2,1 -37,22,0 6,-14,1 60,24,0 -18,-10,1 -46,27,0 6,-10,1 -40,27,0 -45,-9,1 27,27,0 38,-9,1 62,7,0"
+    }
+    q := A_ScreenHeight / 1440, o := {}, i := 0
+    VarSetCapacity(b, 720, 0)
+    for _, e in StrSplit(s, " ") {
+        c := StrSplit(e, ",")
+        NumPut(Round(c[1] * q), b, i, "Short"), NumPut(Round(c[2] * q), b, i + 2, "Short"), NumPut(c[3], b, i + 4, "Short")
+        i += 6
+    }
+    o.SetCapacity("p", 720)
+    DllCall("RtlMoveMemory", "Ptr", o.GetAddress("p"), "Ptr", &b, "Ptr", 720)
+    return o
+}
+
+; standing still with "E VIEW" on screen: looks once more, presses E and waits for the crate menu
+NavPressView(logFile) {
+    global stopRequested
+    Loop, 3
+    {
+        Sleep, 70                                       ; (it has stopped now: the bubble can not change any more)
+        if (IsObject(ShopFindX()))
+            return true
+        if (NavPrompt() != "view")
+            return false
+        KeySend("e")
+        NavLog(logFile, "E VIEW is there - pressed E")
+        t0 := A_TickCount
+        while (A_TickCount - t0 < 1300) {
+            if (stopRequested)
+                return false
+            Sleep, 80
+            if (IsObject(ShopFindX()))
+                return true
+        }
+    }
+    return false
+}
+
 ; best of the 8 walking directions towards dx, dy (map) that does not lead into a no-go zone
 NavDir(S, dx, dy, ahead := 0.1) {
     static dirs := [["w", 0, 1], ["wd", 0.7071, 0.7071], ["d", 1, 0], ["sd", 0.7071, -0.7071], ["s", 0, -1], ["sa", -0.7071, -0.7071], ["a", -1, 0], ["wa", -0.7071, 0.7071]]
@@ -4792,7 +4875,8 @@ NavWalk(logFile) {
     NavLog(logFile, "square found: " Round(S.score / 10) "% of its outline" (S.inner ? " (bright ground)" : "") ", size " Round(S.side, 1) " px, slant " Round(S.ang * 57.3, 1) " deg, player at " Round(S.x, 2) ", " Round(S.y, 2))
     seg := 1, t0 := A_TickCount, seenT := t0, speed := 0, keys := "", keyT := t0
     markX := S.x, markY := S.y, markT := t0, tries := 0, logT := 0, spX := S.x, spY := S.y, spT := t0, byGround := false
-    res := "", dGoal := 99, taps := 0, tapT := 0, lookT := 0, opened := false
+    res := "", dGoal := 99, lookT := 0, opened := false, talkSeen := false, arrived := false, fails := 0
+    spots := [[-2.76, 5.93], [-2.93, 6.32], [-2.96, 6.06]], endR := 0.1      ; places along the counter to try when E VIEW does not show
     while (res = "") {
         if (stopRequested) {
             res := "stopped"
@@ -4810,14 +4894,6 @@ NavWalk(logFile) {
             res := "took longer than 60 seconds"
             break
         }
-        ; --- E was pressed on the way: is the crate menu there? ---
-        if (taps && now - lookT > 110) {
-            lookT := now
-            if (IsObject(ShopFindX())) {
-                opened := true, res := "ok"
-                break
-            }
-        }
         ; --- where am I ---
         reach := Min(90, 22 + (now - seenT) * 0.12) * A_ScreenHeight / 1440
         if (NavTrack(S, reach, Max(1, now - seenT))) {
@@ -4829,7 +4905,7 @@ NavWalk(logFile) {
                 NavLog(logFile, "spawn square out of view at " Round(S.x, 2) ", " Round(S.y, 2) " - following the ground texture")
             byGround := true, S.score := 0
         } else {
-            if (now - seenT > (taps ? 90 : 350))        ; (after E: the camera swings to the counter, let go of the keys)
+            if (now - seenT > 350)
                 NavKeys(""), keys := ""
             if (running && PlayerName != "" && now - seenT > 350 && CutsceneUp()) {
                 hold := A_TickCount                     ; a rare block cutscene hides the map: read it and wait
@@ -4883,24 +4959,53 @@ NavWalk(logFile) {
             logT := now
             NavLog(logFile, Round((now - t0) / 1000, 1) "s  at " Round(S.x, 2) ", " Round(S.y, 2) "  off route " Round(bd, 2) "  keys " (keys = "" ? "-" : keys) (byGround ? "  by ground" : "  seen " Round(S.score / 10) "%"))
         }
-        if (dEnd < 0.1 || (bi = n - 1 && bt > 0.97) || S.x < -3) {     ; at the counter: never any further
-            res := "ok"
-            break
+        ; --- close to the shop: E is only pressed when the bubble says VIEW ---
+        if (dGoal < 1.4 && now - lookT > 40 && fails < 4) {
+            lookT := now, pr := NavPrompt()
+            if (pr = "view") {
+                NavKeys(""), keys := ""
+                if (NavPressView(logFile)) {
+                    opened := true, res := "ok"
+                    break
+                }
+                fails++, markT := A_TickCount, seenT := markT
+                continue
+            }
+            if (pr = "talk" && !talkSeen)
+                talkSeen := true, NavLog(logFile, "E TALK is there at " Round(S.x, 2) ", " Round(S.y, 2) " - not pressing it")
         }
-        ; --- close to the shop: keep tapping E while walking up to it ---
-        if (dGoal < 1.05 && now - seenT < 60 && now - tapT > 230) {
-            if (!taps)
-                NavLog(logFile, "tapping E from " Round(S.x, 2) ", " Round(S.y, 2) " on")
-            taps++, tapT := now
-            KeySend("e")
+        if (arrived || dEnd < endR || (bi = n - 1 && bt > 0.97)) {       ; at the counter: never any further
+            NavKeys(""), keys := "", arrived := false, t1 := A_TickCount, pr := ""
+            while (pr != "view" && A_TickCount - t1 < 500 && !stopRequested) {      ; the bubble needs a moment to show
+                Sleep, 40
+                pr := NavPrompt()
+            }
+            if (pr = "view" && fails < 4) {
+                lookT := 0, seenT := A_TickCount
+                continue
+            }
+            to := ""
+            while (spots.Length() && !IsObject(to)) {
+                to := spots.RemoveAt(1)
+                if (Sqrt((to[1] - S.x) ** 2 + (to[2] - S.y) ** 2) < 0.08)
+                    to := ""
+            }
+            if (!IsObject(to)) {
+                res := "ok"
+                break
+            }
+            NavLog(logFile, "no E VIEW at " Round(S.x, 2) ", " Round(S.y, 2) (pr = "talk" ? " (E TALK instead)" : "") " - trying " to[1] ", " to[2])
+            P := [[S.x, S.y], to], n := 2, seg := 1, endR := 0.07
+            markT := A_TickCount, seenT := markT, markX := S.x, markY := S.y
+            continue
         }
         ; --- stuck? (a player or a lamp in the way) ---
         if (Sqrt((S.x - markX) ** 2 + (S.y - markY) ** 2) > 0.08)
             markX := S.x, markY := S.y, markT := now
         else if (now - markT > 600 && keys != "") {
-            if (dGoal < 0.42) {                        ; against the counter, close enough
-                res := "ok"
-                break
+            if (dGoal < 0.7) {                         ; against the counter
+                arrived := true
+                continue
             }
             tries++
             NavLog(logFile, "blocked at " Round(S.x, 2) ", " Round(S.y, 2) " - jumping (try " tries ")")
@@ -4943,30 +5048,10 @@ NavWalk(logFile) {
         Sleep, 12
     }
     NavKeys("")
-    if (res = "ok" && !opened)                          ; standing at the counter: a few more taps
-        opened := NavTapE()
     if (opened)
-        NavLog(logFile, "crate menu open after " taps " taps on the way")
+        NavLog(logFile, "crate menu open")
     NavLog(logFile, "result: " res "  (at " Round(S.x, 2) ", " Round(S.y, 2) ", " Round((A_TickCount - t0) / 1000, 1) " s)")
     return res
-}
-
-; taps E while standing still until the crate menu shows (it needs about half a second to slide in)
-NavTapE() {
-    global stopRequested
-    Loop, 3
-    {
-        t0 := A_TickCount
-        while (A_TickCount - t0 < 650) {
-            if (stopRequested)
-                return false
-            if (IsObject(ShopFindX()))
-                return true
-            Sleep, 80
-        }
-        KeySend("e")
-    }
-    return false
 }
 
 NavLog(f, text) {
@@ -5000,8 +5085,8 @@ NavTestLabel:
     }
     ; a picture of where it ended up, for checking
     try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_walk.png", 0.5)
-    NavLog(navLogF, (navRes = "ok") ? (navOpen ? "arrived, crate menu open" : "arrived, but E did not open the menu") : "did not arrive: " navRes)
-    JS("toast", (navRes = "ok") ? (navOpen ? "Walk test: the crate shop is open" : "Walk test: arrived, but E did not open the shop") : "Walk test: " navRes, (navRes = "ok") ? 0 : 1)
+    NavLog(navLogF, (navRes = "ok") ? (navOpen ? "arrived, crate menu open" : "arrived, but the crate menu did not open") : "did not arrive: " navRes)
+    JS("toast", (navRes = "ok") ? (navOpen ? "Walk test: the crate shop is open" : "Walk test: arrived, but E VIEW did not show up or did not open the shop") : "Walk test: " navRes, (navRes = "ok") ? 0 : 1)
     NavBusy := false
     RefreshButtons()
 return
@@ -5134,7 +5219,7 @@ ShopTrip() {
         if (res = "stopped")
             throw "stopped"
         if (res = "ok") {
-            res := ShopOpen(logF) ? ShopVisit(false, logF, sum) : "missed the shop: E did not open the menu"
+            res := ShopOpen(logF) ? ShopVisit(false, logF, sum) : "missed the shop: E VIEW did not show up or did not open the menu"
         }
     } catch e {
         if (!IsObject(e))
@@ -5485,45 +5570,41 @@ ShopClick(btn) {
 
 ; presses E until the menu is open
 ShopOpen(logF) {
-    if (IsObject(ShopFindX())) {                        ; opened by the taps on the way
+    if (IsObject(ShopFindX())) {                        ; opened on the way already
         ShopWait(700)                                   ; let it finish sliding in
         return true
     }
     ShopZoomIn()
-    Loop, 4
+    Loop, 6
     {
         t0 := A_TickCount
         while (CutsceneUp() && A_TickCount - t0 < 30000)     ; a rare block cutscene: let it finish
             ShopWait(400)
-        if (IsObject(ShopFindX()))
-            return true
-        if (A_Index = 2 || A_Index = 4) {               ; maybe a bit too far away: one small step towards the counter
-            NavLog(logF, "small step towards the counter")
-            KeySend("{a down}")
-            try ShopWait(170)
-            finally
-                KeySend("{a up}")
-            ShopWait(250)
-        }
-        if (A_Index > 1)
-            NavLog(logF, "menu not open yet - pressing E again (" A_Index ")")
-        if (Mod(A_Index, 2))
-            KeySend("e")
-        else {                                         ; every other time: hold it for a moment
-            KeySend("{e down}")
-            try ShopWait(900)
-            finally
-                KeySend("{e up}")
-        }
-        t0 := A_TickCount
-        while (A_TickCount - t0 < 3000) {
-            ShopWait(250)
+        t0 := A_TickCount, pr := ""
+        while (pr != "view" && A_TickCount - t0 < 600) {
             if (IsObject(ShopFindX())) {
-                ShopWait(700)                          ; let it finish sliding in
+                ShopWait(700)
                 return true
             }
+            ShopWait(60)
+            pr := NavPrompt()
         }
+        if (pr = "view") {
+            if (NavPressView(logF)) {
+                ShopWait(700)
+                return true
+            }
+            continue
+        }
+        ; no E VIEW here: one small step, away from the NPC when that shows E TALK. Never press E for it.
+        k := (pr = "talk") ? "s" : ["a", "s", "a", "w", "s", "a"][A_Index]
+        NavLog(logF, (pr = "talk" ? "E TALK here" : "no E VIEW here") " - small step (" k ")")
+        KeySend("{" k " down}")
+        try ShopWait(150)
+        finally
+            KeySend("{" k " up}")
     }
+    try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_noview.png", 0.5)
     return false
 }
 
