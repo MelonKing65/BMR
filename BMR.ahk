@@ -95,6 +95,7 @@ global lastTick := A_TickCount
 global saveTick := 0
 global SessionStart := 0
 global SessionBiomes := 0
+global PresOn := 1, PresReady := false, PresNow := false, PresNext := 0, PresHits := 0, PresTries := 0, PresNextTry := 0      ; Santa's presents
 global NavZf := 1
 global BagLast := "", BagTotal := 0, BagSeen := false, BagNext := 0, BagMiss := 0, BagCand := "", BagHits := 0
 global hMain, wb, doc, wnd, pIPAO, pTA
@@ -181,6 +182,7 @@ LoadShop()
 LoadRejoin()
 LoadClips()
 LoadWatch()
+LoadPres()
 IniRead, FxLevel, %iniFile%, UI, fxlevel, 1
 FxLevel := (FxLevel = 0 || FxLevel = 2) ? FxLevel + 0 : 1
 IniRead, ShowCap, %iniFile%, UI, show_capture, 0
@@ -514,6 +516,7 @@ StartMacro:
     SessionBiomes := 0
     SessionStart := UnixNow()
     BagReset()
+    PresReady := false, PresHits := 0, PresTries := 0, PresNext := 0, PresNextTry := 0
     StopReason := ""
     lastTick := A_TickCount
     Collecting := false
@@ -554,6 +557,13 @@ StartMacro:
                     ReturnTo(backWin)         ; only watching: back to the window you were using
                 continue
             }
+            if (PresDue()) {                  ; Santa's present is ready: fetch it first
+                backWin := CollectOn ? 0 : WinExist("A")
+                try PresTrip()
+                finally
+                    ReturnTo(backWin)
+                continue
+            }
             if (!CollectOn) {
                 WatchLoop()
                 continue
@@ -591,7 +601,7 @@ StartMacro:
             if (!IsObject(e) && e = "menu")              ; the reset at the start of the next cycle closes it
                 continue
             if (!IsObject(e) && e = "shop") {
-                DebugLog("crate shop restocked - leaving collecting to go there")        ; the crate shop restocked: the loop starts with a trip there
+                DebugLog(ShopDue() ? "crate shop restocked - leaving collecting to go there" : "santa: leaving collecting to open the present")        ; the crate shop restocked: the loop starts with a trip there
                 CycleStart := A_TickCount
                 continue
             }
@@ -630,7 +640,7 @@ return
 ; All screen reading happens inside Wait(), and only when there is enough time left before the
 ; macro's next key change. That way a check can never make a key stay held too long.
 MaybeScan(left) {
-    global running, paused, PlayerName, PendingStart, LastHud, RarePend, OcrReads, ScanErrors, BagNext
+    global running, paused, PlayerName, PendingStart, LastHud, RarePend, OcrReads, ScanErrors, BagNext, PresNext
     static tHud := 0, tBanner := 0, tRare := 0, tPend := 0, tCrate := 0, tCut := 0, cut := false, tBeat := 0
     if (!running || paused)
         return
@@ -661,6 +671,8 @@ MaybeScan(left) {
         }
         return
     }
+    if (now >= PresNext && (!anyHeld || left >= 700))     ; is a present ready?
+        PresStep()
     if (now >= BagNext && (!anyHeld || left >= 700))      ; the red number on the inventory
         BagStep()
     ; each check has its own interval. The one that has waited longest (compared with its interval)
@@ -1563,10 +1575,10 @@ Wait(ms) {
                 throw "mode"
             if (running && !paused && !ShopNow && !Watching() && !stopRequested && !KeysHeld() && A_TickCount - MenuCheck > 3000) {
                 MenuCheck := A_TickCount
-                if (IsObject(ShopFindX()))
+                if (IsObject(ShopFindX()) || IsObject(PresMenu()))
                     throw "menu"
             }
-            if (running && !paused && !restartReq && !stopRequested && ShopDue())
+            if (running && !paused && !restartReq && !stopRequested && (ShopDue() || PresDue()))
                 throw "shop"
         }
         if (stopRequested)
@@ -2515,7 +2527,7 @@ QueueRareReport(block, rarity, ping, test, seenT := 0) {
         return
     lastKey := block "|" rarity, lastT := A_TickCount
     clip := ""
-    try clip := ClipStart(seenT ? seenT : A_TickCount)      ; presses the clip hotkey 5 seconds after the find (Clips tab)
+    try clip := ClipStart(seenT ? seenT : A_TickCount, rarity)      ; presses the clip hotkey 5 seconds after the find (Clips tab)
     RareQueue.Push({clip: clip, block: block, rarity: rarity, ping: ping, test: test, found: UnixNow(), due: A_TickCount + 8000, tries: 0})
     SetTimer, RareReportLabel, 250
 }
@@ -2671,10 +2683,10 @@ HudScore(cells, name, limit) {
 }
 
 ; copies the icon row into memory once
-HudGrab() {
+HudGrab(wd := 1010) {
     global R
     S := {}
-    S.w := Round(1010 * R), S.h := Round(150 * R)
+    S.w := Round(wd * R), S.h := Round(150 * R)
     S.w := (S.w > A_ScreenWidth) ? A_ScreenWidth : S.w
     hdcS := ScrDC()
     S.dc := DllCall("CreateCompatibleDC", "Ptr", hdcS, "Ptr")
@@ -2908,7 +2920,7 @@ CapturePng(x, y, w, h, file, scale := 1, contrast := false) {
     pBmp := 0
     DllCall("gdiplus\GdipCreateBitmapFromHBITMAP", "Ptr", hbm, "Ptr", 0, "Ptr*", pBmp)
     if (pBmp && contrast) {
-        pHc := HighContrast(pBmp, dw, dh)
+        pHc := (contrast = 2) ? BrightOnly(pBmp, dw, dh) : HighContrast(pBmp, dw, dh)
         if (pHc) {
             DllCall("gdiplus\GdipDisposeImage", "Ptr", pBmp)
             pBmp := pHc
@@ -2926,6 +2938,33 @@ CapturePng(x, y, w, h, file, scale := 1, contrast := false) {
 }
 
 ; bright (white) pixels -> black, everything darker -> white: out = 3.8 - 4 x brightness
+; bright letters of ANY colour -> black on white (a letter's strongest colour part is always near full, whatever
+; its colour; its dark outline and a dimmed background are not)
+BrightOnly(pSrc, w, h) {
+    pDst := 0
+    DllCall("gdiplus\GdipCloneBitmapAreaI", "Int", 0, "Int", 0, "Int", w, "Int", h, "Int", 0x26200A, "Ptr", pSrc, "Ptr*", pDst)
+    if (!pDst)
+        return 0
+    VarSetCapacity(rect, 16, 0), NumPut(w, rect, 8, "Int"), NumPut(h, rect, 12, "Int"), VarSetCapacity(bd, 16 + 2 * A_PtrSize, 0)
+    if (DllCall("gdiplus\GdipBitmapLockBits", "Ptr", pDst, "Ptr", &rect, "UInt", 3, "Int", 0x26200A, "Ptr", &bd) != 0)
+        return pDst
+    stride := NumGet(bd, 8, "Int"), scan := NumGet(bd, 16, "Ptr"), y := 0
+    while (y < h) {
+        q := scan + y * stride, qe := q + w * 4, y++
+        while (q < qe) {
+            c := NumGet(q + 0, "UInt"), v := c >> 16 & 255
+            if ((c >> 8 & 255) > v)
+                v := c >> 8 & 255
+            if ((c & 255) > v)
+                v := c & 255
+            v := (v < 196) ? 255 : ((v > 236) ? 0 : Round((236 - v) * 6.375))
+            NumPut(0xFF000000 | v * 0x10101, q + 0, "UInt"), q += 4
+        }
+    }
+    DllCall("gdiplus\GdipBitmapUnlockBits", "Ptr", pDst, "Ptr", &bd)
+    return pDst
+}
+
 HighContrast(pSrc, w, h) {
     pDst := 0, g := 0, ia := 0
     DllCall("gdiplus\GdipCreateBitmapFromScan0", "Int", w, "Int", h, "Int", 0, "Int", 0x26200A, "Ptr", 0, "Ptr*", pDst)
@@ -3364,6 +3403,7 @@ part =
 <div class="pn " style="left:422px;top:228px;width:242px;height:168px">
 <div class="row wrow" id="rswcol"><span>Collect blocks</span><div class="sw" id="swcol" data-click="1" onclick="watchFlip('collect')"><span class="kn"></span></div></div>
 <div class="row wrow" id="rswtrip"><span>Crate shop trips</span><div class="sw" id="swtrip" data-click="1" onclick="tripFlip()"><span class="kn"></span></div></div>
+<div class="row wrow"><span>Santa's presents</span><div class="sw" id="swsanta" data-click="1" onclick="watchFlip('santa')"><span class="kn"></span></div></div>
 <div class="row wrow" id="rswstay"><span>Stay connected</span><div class="sw" id="swstay" data-click="1" onclick="watchFlip('stay')"><span class="kn"></span></div></div>
 <div class="small" id="wline"></div>
 </div>
@@ -3387,13 +3427,13 @@ part =
 <div class="pn " style="left:0px;top:76px;width:664px;height:160px">
 <div class="h">Crates to buy</div>
 <div class="cchips" id="cbuy"></div>
-<div class="small">At every restock (XX:X0): checks all crates, buys these with gems, then claims workers.</div>
-</div>
-<div class="pn " style="left:0px;top:248px;width:664px;height:148px">
 )
     h .= part "`n"
 part =
 (LTrim Join`n %
+<div class="small">At every restock (XX:X0): checks all crates, buys these with gems, then claims workers.</div>
+</div>
+<div class="pn " style="left:0px;top:248px;width:664px;height:148px">
 <div class="row" style="height:24px;margin-bottom:12px"><span class="h" style="margin:0">Send every new worker to Discord, with a picture</span><div class="sw" id="swwmsg" data-click="1" onclick="shopFlip('msg')"><span class="kn"></span></div></div>
 <div class="fl">Ping me when the worker is</div>
 <div class="line" id="wping"></div>
@@ -3472,21 +3512,21 @@ part =
 <div class="btn in" id="bWatchC" data-click="1" onclick="crateWatch()"><span id="bWatchC_t">Start crate test</span></div>
 </div>
 <div class="pn " style="left:338px;top:138px;width:326px;height:128px">
-<div class="h" style="margin-bottom:4px">Crate shop</div>
-<div class="small" style="margin:0 0 9px;height:34px">Walk there from your spawn, or read all six crates in the open menu. These never buy.</div>
-<div class="line"><div class="seg first" id="bWalk" data-click="1" onclick="walkTest()">Walk to shop</div><div class="seg" id="bShop" data-click="1" onclick="shopTest()">Check open shop</div></div>
+<div class="h" style="margin-bottom:4px">Crate shop and Santa</div>
+<div class="small" style="margin:0 0 9px;height:34px">Walk to the shop, read the six crates in its open menu, or walk to Santa. These never buy.</div>
+<div class="line"><div class="seg first" id="bWalk" data-click="1" onclick="walkTest()">Walk to shop</div><div class="seg" id="bShop" data-click="1" onclick="shopTest()">Check shop</div><div class="seg" id="bSanta" data-click="1" onclick="santaTest()">Santa</div></div>
 </div>
 <div class="pn " style="left:0px;top:276px;width:326px;height:120px">
 <div class="h">Sample messages</div>
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
 <div class="line"><div class="seg first" id="bTestR" data-click="1" onclick="testRare()">Rare find</div><div class="seg" id="bTestC" data-click="1" onclick="testCrate()">Rare crate</div><div class="seg" id="bTestW" data-click="1" onclick="testWorker()">Worker</div></div>
 <div class="res" id="res"></div>
 </div>
 <div class="pn " style="left:338px;top:276px;width:326px;height:120px">
 <div class="h">Latest result</div>
-)
-    h .= part "`n"
-part =
-(LTrim Join`n %
 <div class="small" id="sttxt" style="margin:0;height:68px;overflow:hidden">Nothing tested yet. Reports are saved next to BMR.ahk.</div>
 </div>
 </div>
@@ -3540,12 +3580,12 @@ part =
 </div>
 <div class="dock">
 <div class="btn go" id="bStart" data-click="1" onclick="press('start')" style="left:34px;top:17px;width:188px"><svg class="ic" width="12" height="14" focusable="false"><path d="M0 0l12 7-12 7z" fill="currentColor"/></svg>Start<span class="k" id="k1">F1</span></div>
-<div class="btn pa off" id="bPause" data-click="1" onclick="press('pause')" style="left:232px;top:17px;width:156px"><svg class="ic" width="11" height="13" focusable="false"><path d="M0 0h4v13H0zM7 0h4v13H7z" fill="currentColor"/></svg><span id="bPauseT">Pause</span><span class="k" id="k2">F2</span></div>
-<div class="btn sp off" id="bStop" data-click="1" onclick="press('stop')" style="left:398px;top:17px;width:140px"><svg class="ic" width="12" height="12" focusable="false"><path d="M0 0h12v12H0z" fill="currentColor"/></svg>Stop<span class="k" id="k3">F3</span></div>
 )
     h .= part "`n"
 part =
 (LTrim Join`n %
+<div class="btn pa off" id="bPause" data-click="1" onclick="press('pause')" style="left:232px;top:17px;width:156px"><svg class="ic" width="11" height="13" focusable="false"><path d="M0 0h4v13H0zM7 0h4v13H7z" fill="currentColor"/></svg><span id="bPauseT">Pause</span><span class="k" id="k2">F2</span></div>
+<div class="btn sp off" id="bStop" data-click="1" onclick="press('stop')" style="left:398px;top:17px;width:140px"><svg class="ic" width="12" height="12" focusable="false"><path d="M0 0h12v12H0z" fill="currentColor"/></svg>Stop<span class="k" id="k3">F3</span></div>
 <div class="dockr"><div class="big" id="rt">00:00:00</div><div class="small">Running time</div></div>
 </div>
 <div class="toast" id="toast"></div>
@@ -3653,6 +3693,10 @@ function fxSize() {
   if (w != FX.w || h != FX.h) { FX.w = w; FX.h = h; FX.cv.width = w; FX.cv.height = h; }
 }
 function mkP() {
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
   return {x: rnd(0, FX.w), y: rnd(0, FX.h), vx: rnd(-0.22, 0.22), vy: rnd(-0.38, -0.06), r: rnd(0.8, 2.3), t: rnd(0, 6.28), c: FX.pal[Math.floor(Math.random() * FX.pal.length)]};
 }
 function setFx(n, save) {
@@ -3664,10 +3708,6 @@ function setFx(n, save) {
   fxSize();
   FX.ps = []; FX.bs = [];
   var count = n == 2 ? 24 : 0;
-)
-    h .= part "`n"
-part =
-(LTrim Join`n %
   for (var j = 0; j < count; j++) { FX.ps.push(mkP()); }
   FX.cx.clearRect(0, 0, FX.w, FX.h);
   gradAll();
@@ -3831,6 +3871,10 @@ function bflip(k) {
   S.bping[k] = S.bping[k] ? 0 : 1;
   try { A().SetBPing(k, S.bping[k]); } catch (e) {}
   paintChips();
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
   if (S.bping[k]) { burst($('bp_' + k), 12, ['255,255,255', '154,215,255']); }
 }
 var CRATES = [['Common','#e8c4b4'],['Uncommon','#8fe07a'],['Rare','#6aa8ff'],['Epic','#ff7bf5'],['Legendary','#ffc24a'],['Mythical','#ff6a6a']];
@@ -3838,10 +3882,6 @@ var WRAR = [['Rare','#6aa8ff'],['Epic','#ff7bf5'],['Legendary','#ffc24a'],['Myth
 function buildShop() {
   var h = '', i;
   for (i = 0; i < CRATES.length; i++) {
-)
-    h .= part "`n"
-part =
-(LTrim Join`n %
     h += '<div class="cchip" data-click="1" id="cb_' + CRATES[i][0] + '" onclick="shopPick(\'buy\',' + i + ')"><svg width="34" height="34" viewBox="0 0 34 34" focusable="false"><path d="M17 2l13 7v16l-13 7L4 25V9z" fill="' + CRATES[i][1] + '"/><path d="M4 9l13 7 13-7M17 16v16" fill="none" stroke="#141834" stroke-width="2.4"/></svg>' + CRATES[i][0] + '</div>';
   }
   $('cbuy').innerHTML = h; h = '';
@@ -3850,7 +3890,7 @@ part =
   paintShop();
 }
 function paintWatch() {
-  cls($('swcol'), 'on', S.watch.collect); cls($('swstay'), 'on', S.watch.stay); cls($('swtrip'), 'on', S.shop.auto);
+  cls($('swcol'), 'on', S.watch.collect); cls($('swstay'), 'on', S.watch.stay); cls($('swtrip'), 'on', S.shop.auto); cls($('swsanta'), 'on', S.watch.santa);
   cls($('rswstay'), 'dim', S.watch.collect);
 }
 function watchFlip(k) {
@@ -4001,6 +4041,10 @@ function flipCap() {
 var nameTimer = null;
 function nameChanged() {
   if (nameTimer) { clearTimeout(nameTimer); }
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
   nameTimer = setTimeout(function () { try { A().SetPlayer($('pname').value); } catch (e) {} }, 300);
 }
 var camTimer = null;
@@ -4008,10 +4052,6 @@ function setCam() { try { A().SetCam($('camturn').value, $('camtilt').value); } 
 function setCamLater() { if (camTimer) { clearTimeout(camTimer); } camTimer = setTimeout(setCam, 500); }
 var spdTimer = null;
 function setSpeed(fmt) { var r = ''; try { r = A().SetSpeed($('speed').value); } catch (e) {} if (fmt === true) { $('speed').value = r || '1'; } }
-)
-    h .= part "`n"
-part =
-(LTrim Join`n %
 function setSpeedLater() { if (spdTimer) { clearTimeout(spdTimer); } spdTimer = setTimeout(setSpeed, 500); }
 function testCam() {
   setCam();
@@ -4039,15 +4079,20 @@ function watchStart(id, label) {
   }
   WATCH[id] = setInterval(step, 500); step();
 }
+function santaTest() {
+  var r = '';
+  try { r = A().SantaTest(); } catch (e) {}
+  toast(r ? r : 'Santa test: switch to Roblox now', !!r);
+}
 function walkTest() {
   var r = '';
   try { r = A().WalkTest(); } catch (e) {}
   toast(r ? r : 'Walk test: switch to Roblox now', !!r);
 }
 var HOW = {
-  off: ['Pick Medal or OBS above.', 'BMR then saves a clip of every rare find you get a message for, and puts it into that Discord message.'],
-  medal: ['In Medal, open Settings, then the clip settings.', 'Set a clip hotkey (F8 by default) with a clip length of 15 seconds.', 'Enter the same hotkey on the left.', 'Keep Medal open and check that it is recording Roblox.', 'Press Test clip.'],
-  obs: ['In OBS, open Settings, Output, turn on Replay Buffer, set 15 seconds, then press OK. The next hotkey only shows up after that.', 'Open Settings, Hotkeys and scroll down to the Replay Buffer part. Give Save Replay a key, for example F8 (not Start or Stop Replay Buffer).', 'Enter the same hotkey on the left.', 'On the main screen, press Start Replay Buffer. Do this every time you open OBS.', 'Press Test clip.']
+  off: ['Pick Medal or OBS above.', 'BMR then saves a clip of every rare find you get a message for, and puts it into that Discord message.', 'Clips are 15 seconds long, or 25 seconds for finds of 1 in 1,000,000,000 or rarer.'],
+  medal: ['In Medal, open Settings, then the clip settings.', 'Set a clip hotkey (F8 by default) with a clip length of 30 seconds.', 'Enter the same hotkey on the left.', 'Keep Medal open and check that it is recording Roblox.', 'Press Test clip.'],
+  obs: ['In OBS, open Settings, Output, turn on Replay Buffer, set 30 seconds, then press OK. The next hotkey only shows up after that.', 'Open Settings, Hotkeys and scroll down to the Replay Buffer part. Give Save Replay a key, for example F8 (not Start or Stop Replay Buffer).', 'Enter the same hotkey on the left.', 'On the main screen, press Start Replay Buffer. Do this every time you open OBS.', 'Press Test clip.']
 };
 function clipState(d) {
   var i, h = '', a, k = ['off', 'medal', 'obs'];
@@ -4135,6 +4180,10 @@ document.onmousedown = function (e) {
   e = e || window.event;
   if (e.button !== 0) { return; }
   var t = e.target || e.srcElement;
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
   while (t && t.nodeType == 1) {
     if (t.getAttribute('data-click') !== null) {
       if (has(t, 'btn') || has(t, 'tab') || has(t, 'seg') || has(t, 'wb') || has(t, 'copy')) { if (!has(t, 'off')) { ripple(t, e); } }
@@ -4157,10 +4206,6 @@ document.onmousemove = function (e) {
   setHot(true);
   if (FX.lvl < 2) { return; }
   var t = now(); if (t - lastMove < 50) { return; } lastMove = t;
-)
-    h .= part "`n"
-part =
-(LTrim Join`n %
   var pr = $('panel').getBoundingClientRect();
   FX.mx = e.clientX - pr.left; FX.my = e.clientY - pr.top;
 };
@@ -4215,7 +4260,7 @@ var TOUR = [
  {t: 1, r: [0, 0, 410, 216], P: 1, h: 'Current biome', b: '<p>The biome the game is in right now, and how long it has been there. BMR reads this from your screen while it runs.</p>'},
  {t: 1, r: [422, 0, 242, 216], P: 1, h: 'This session', b: tl(['Cycles', 'How many times BMR has reset your character and started collecting again.']) + tl(['Biome changes', 'How often the biome changed.']) + tl(['Rare finds', 'Rare blocks you found.']) + tl(['Rare crates', 'Rare or better crates that appeared.']) + '<p>These go back to 0 each time you press Start.</p>'},
  {t: 1, r: [0, 228, 410, 168], P: 1, h: 'Activity', b: '<p>A short list of what just happened, such as a new biome or a rare find. Problems show up in red.</p>'},
- {t: 1, r: [422, 228, 242, 168], P: 1, live: 1, h: 'What BMR should do', b: tl(['Collect blocks', 'Collects the blocks for you. Turn it off and BMR only watches for biomes and rare finds, even with another window over Roblox.']) + tl(['Crate shop trips', 'Goes to the crate shop at every restock. You pick the crates in the Crates tab.']) + tl(['Stay connected', 'Only used while collecting is off. Stops Roblox from kicking you for doing nothing.'])},
+ {t: 1, r: [422, 228, 242, 168], P: 1, live: 1, h: 'What BMR should do', b: tl(['Collect blocks', 'Collects the blocks for you. Turn it off and BMR only watches for biomes and rare finds, even with another window over Roblox.']) + tl(['Crate shop trips', 'Goes to the crate shop at every restock. You pick the crates in the Crates tab.']) + tl(['Santa\'s presents', 'Fetches the free present whenever it is ready and shows the reward on Discord.']) + tl(['Stay connected', 'Only used while collecting is off. Stops Roblox from kicking you for doing nothing.'])},
  {t: 1, r: [20, 494, 832, 72], h: 'Start, Pause and Stop', b: '<p>Open Roblox first, then press Start. These keys also work while you are in the game:</p>' + '<p><span class="k">F1</span> &nbsp;Start<br><span class="k">F2</span> &nbsp;Pause or resume<br><span class="k">F3</span> &nbsp;Stop</p>' + '<p>Don\'t use your mouse or keyboard while BMR is collecting.</p>'},
  {t: 2, r: [0, 0, 326, 222], P: 1, live: 1, h: 'Pings', b: '<p>A ping is a Discord message that mentions you, so your phone or PC makes a sound.</p><p>The top switch turns all pings on or off. The ones below choose what pings you: rare blocks, biomes, crate shop restocks and rare crates.</p>', n: 'Everything here starts switched off. Turn on what you want to hear about.'},
  {t: 2, r: [338, 0, 326, 222], P: 1, live: 1, h: 'Messages', b: '<p>Messages are quiet: they show up in your Discord channel without mentioning you.</p><p>The top switch turns them all on or off. Below it you choose what gets a message: biomes and rare blocks.</p><p>BMR always sends a message when it starts, pauses and stops.</p>'},
@@ -4225,13 +4270,13 @@ var TOUR = [
  {t: 4, r: [0, 0, 664, 64], P: 1, live: 1, h: 'Rejoining', w: 560, b: '<p>If Roblox closes or disconnects during a run, BMR can join your server again by itself and carry on. Turn it on here.</p><p>It also needs a link to your server, which is on the next page.</p>'},
  {t: 4, r: [0, 76, 664, 176], P: 1, live: 1, h: 'Server link', w: 674, b: '<p>To get your link: on the Roblox website, open the game\'s page, go to <b>Servers</b>, find your private server and copy its share link. Paste it in the box.</p><p><b>Join now to test</b> leaves your current game and joins with the link.</p>'},
  {t: 4, r: [0, 264, 664, 132], P: 1, live: 1, h: 'Disconnect ping', w: 520, b: '<p>Turn this on to be mentioned in Discord when you get disconnected. The message says why, with a picture.</p><p>BMR won\'t rejoin if you started playing on another device, so it never kicks you out there.</p>'},
- {t: 5, r: [0, 0, 664, 112], P: 1, live: 1, h: 'Clips of rare finds', w: 560, b: '<p>BMR can save a video of every rare find and put it in the Discord message. You need <b>Medal</b> or <b>OBS</b>, two free recording programs. Pick the one you use, or leave this off.</p>'},
- {t: 5, r: [0, 124, 326, 272], P: 1, h: 'Clip settings', b: tl(['Clip hotkey', 'The key that saves a clip in Medal or OBS. It must be the same key in both places.']) + tl(['Clips folder', 'Where your clips are saved. BMR usually finds it by itself.']) + tl(['Test clip', 'Makes a clip now, to check that it all works.'])},
- {t: 5, r: [338, 124, 326, 272], P: 1, h: 'Setup steps', b: '<p>Once you pick Medal or OBS, the exact steps for that program show up here. Follow them from top to bottom, then press <b>Test clip</b>.</p>'},
 )
     h .= part "`n"
 part =
 (LTrim Join`n %
+ {t: 5, r: [0, 0, 664, 112], P: 1, live: 1, h: 'Clips of rare finds', w: 560, b: '<p>BMR can save a video of every rare find and put it in the Discord message. You need <b>Medal</b> or <b>OBS</b>, two free recording programs. Pick the one you use, or leave this off.</p><p>Clips are 15 seconds long, or 25 seconds for finds of 1 in 1 billion or rarer.</p>'},
+ {t: 5, r: [0, 124, 326, 272], P: 1, h: 'Clip settings', b: tl(['Clip hotkey', 'The key that saves a clip in Medal or OBS. It must be the same key in both places.']) + tl(['Clips folder', 'Where your clips are saved. BMR usually finds it by itself.']) + tl(['Test clip', 'Makes a clip now, to check that it all works.'])},
+ {t: 5, r: [338, 124, 326, 272], P: 1, h: 'Setup steps', b: '<p>Once you pick Medal or OBS, the exact steps for that program show up here. Follow them from top to bottom, then press <b>Test clip</b>.</p>'},
  {t: 6, h: 'What is a webhook?', w: 600, pic: 'msg', b: '<p>BMR sends its messages to Discord. If you want notifications and messages from the macro, you need your own Discord server with a channel that has a webhook.</p><p>A <b>webhook</b> is a secret web address that belongs to one channel. Anything BMR sends to that address shows up there as a message.</p><p>Never done this before? The next pages show every step. It\'s free and takes about 2 minutes. Use Discord on your PC.</p>'},
  {t: 6, h: 'Step 1: make a Discord server', w: 600, pic: 'plus', b: tol(['Open Discord and log in. No account yet? Make one for free at discord.com.', 'On the far left is a column of round icons. Click the <b>+</b> button there (Add a Server).', 'Click <b>Create My Own</b>.', 'Click <b>For me and my friends</b>.', 'Type any name, for example "BMR", and click <b>Create</b>.']) + '<p>That\'s your own private server. Nobody else can see it unless you invite them.</p>'},
  {t: 6, h: 'Step 2: make the webhook', w: 600, pic: 'gear', b: tol(['Your new server already has a text channel called <b>#general</b>. You can use that one.', 'Click your server\'s name at the top left, then <b>Server Settings</b>.', 'Click <b>Integrations</b> on the left.', 'Click <b>Create Webhook</b>. If you see "Webhooks" instead, click that, then <b>New Webhook</b>.', 'Click the new webhook and check that the channel is the one you want.', 'Click <b>Copy Webhook URL</b>. The address is now copied.'])},
@@ -4242,22 +4287,22 @@ part =
  {t: 7, r: [0, 0, 326, 128], P: 1, h: 'Test: screen reading', b: '<p>The Tests tab checks that BMR can see your game. Nothing here buys anything.</p>' + tl(['Normal', 'Reads the biome, weather, time, luck and your inventory number.']) + tl(['Tabbed out', 'The same, but with another window over Roblox.'])},
  {t: 7, r: [338, 0, 326, 128], P: 1, h: 'Test: rare blocks', b: '<p>Play a video of a rare find in fullscreen and press this button or <span class="k">F4</span>. BMR watches the screen for 60 seconds and tells you if it saw the find.</p>'},
  {t: 7, r: [0, 138, 326, 128], P: 1, h: 'Test: crates', b: '<p>Checks that BMR notices the message for a rare crate. Show one in the game or as a picture. It watches for 60 seconds.</p>'},
- {t: 7, r: [338, 138, 326, 128], P: 1, h: 'Test: crate shop', b: tl(['Walk to shop', 'Resets you, walks to the crate shop and opens it. Try this before you turn on crate trips.']) + tl(['Check open shop', 'Open the crate shop yourself first. BMR then reads all six crates.'])},
+ {t: 7, r: [338, 138, 326, 128], P: 1, h: 'Test: crate shop and Santa', b: tl(['Walk to shop', 'Resets you, walks to the crate shop and opens it. Try this before you turn on crate trips.']) + tl(['Check shop', 'Open the crate shop yourself first. BMR then reads all six crates.']) + tl(['Santa', 'Resets you, walks to Santa\'s pile and opens the present if it is ready. It never pays Robux to skip the wait.'])},
  {t: 7, r: [0, 276, 664, 120], P: 1, h: 'Sample messages and results', w: 560, b: '<p><b>Sample messages</b> sends an example to your Discord, so you can see what a rare find, rare crate or new worker looks like.</p><p><b>Latest result</b> shows how the last test went. Full reports are saved next to BMR.ahk. Send those if you ask for help.</p>'},
  {t: 8, r: [0, 0, 664, 102], P: 1, h: 'Your totals', w: 540, b: '<p>Everything since you first used BMR: how long it ran, how many cycles, rare blocks, rare crates and crates bought.</p><p>These are kept when you close BMR.</p>'},
  {t: 8, r: [0, 120, 664, 278], P: 1, h: 'Biomes found', w: 600, b: '<p>How often BMR saw each biome. The bars compare them with each other.</p>'},
- {t: 9, r: [0, 0, 326, 240], P: 1, live: 1, h: 'Collection', b: tl(['Speed', '1 is normal speed and 2 is twice as fast. More than 10 can lag on slower PCs.']) + tl(['Camera turn and tilt', 'How far BMR turns the camera before collecting. Keep 355 and 250 unless the test ends up wrong.']) + tl(['Test camera', 'Shows where the camera ends up, without collecting.']), n: 'Make sure your mouse sensitivity is set to 0 before running the collection. In Roblox, press Esc and open Settings.'},
+ {t: 9, r: [0, 0, 326, 240], P: 1, live: 1, h: 'Collection', b: tl(['Speed', '1 is normal speed and 2 is twice as fast. More than 10 can lag on slower PCs.']) + tl(['Camera turn and tilt', 'How far BMR turns the camera before collecting. Keep 355 and 250 unless the test ends up wrong.']) + tl(['Test camera', 'Shows where the camera ends up, without collecting.']), n: 'Make sure your mouse sensitivity is set to 1 before running the collection. In Roblox, press Esc and open Settings.'},
  {t: 9, r: [338, 0, 326, 222], P: 1, live: 1, h: 'Screen size', b: '<p>Pick the size of your screen. BMR shows the size it found under the buttons. If yours isn\'t listed, pick <b>Custom</b>, type it in and press <b>Apply</b>.</p><p>BMR can\'t find anything on screen if this is wrong.</p>'},
  {t: 9, r: [0, 252, 326, 144], P: 1, live: 1, h: 'Visual effects', b: '<p>How much this window moves and sparkles. Pick <b>Low</b> if your PC is slow. It doesn\'t change how BMR plays.</p>'},
  {t: 9, r: [338, 234, 326, 162], P: 1, live: 1, h: 'Screenshots and display', b: '<p>BMR is normally invisible in screenshots and recordings. Turn this on to show it.</p>', n: 'Set Windows scaling to 100% (Windows Settings, System, Display) and play Roblox in fullscreen.'},
  {t: 10, r: [0, 240, 664, 156], P: 1, live: 1, h: 'Credits', w: 480, b: '<p>The people behind BMR. Found a bug or need help? Copy Melon\'s Discord name here and send a message.</p>'},
- {t: 1, h: 'You\'re ready', w: 520, logo: 1, b: '<p>Before your first run, check these:</p>' + tol(['Mouse sensitivity is set to 0 in Roblox.', 'Roblox is in fullscreen, and Windows scaling is 100%.', 'Your screen size is right in the <b>Setup</b> tab.', 'Your webhook and <b>display name</b> are in the <b>Webhook</b> tab.', 'The alerts you want are on in the <b>Alerts</b> tab.']) + '<p>Then open Roblox, join the game and press <span class="k">F1</span>. Good luck!</p>'}
-];
-var PIC = {
 )
     h .= part "`n"
 part =
 (LTrim Join`n %
+ {t: 1, h: 'You\'re ready', w: 520, logo: 1, b: '<p>Before your first run, check these:</p>' + tol(['Mouse sensitivity is set to 1 in Roblox.', 'Roblox is in fullscreen, and Windows scaling is 100%.', 'Your screen size is right in the <b>Setup</b> tab.', 'Your webhook and <b>display name</b> are in the <b>Webhook</b> tab.', 'The alerts you want are on in the <b>Alerts</b> tab.']) + '<p>Then open Roblox, join the game and press <span class="k">F1</span>. Good luck!</p>'}
+];
+var PIC = {
  msg: '<rect width="190" height="210" fill="#1e2030"/><text x="14" y="26" fill="#c9d0ff" font-size="13" font-weight="700"># general</text><path d="M0 38h190" stroke="#2f3350"/><circle cx="28" cy="66" r="13" fill="#7f8dff"/><path d="M28 58l7 4v8l-7 4-7-4v-8z" fill="#fff"/><text x="49" y="63" fill="#fff" font-size="12" font-weight="700">BMR</text><rect x="49" y="71" width="126" height="118" rx="3" fill="#2a2d45"/><rect x="49" y="71" width="4" height="118" fill="#ffd700"/><text x="62" y="91" fill="#fff" font-size="12" font-weight="700">Rare block found!</text><rect x="62" y="102" width="92" height="7" rx="3" fill="#4a4f75"/><rect x="62" y="116" width="70" height="7" rx="3" fill="#4a4f75"/><rect x="62" y="134" width="40" height="7" rx="3" fill="#4a4f75"/><rect x="110" y="134" width="40" height="7" rx="3" fill="#4a4f75"/><rect x="62" y="152" width="100" height="26" rx="3" fill="#3a3e60"/>',
  plus: '<rect width="190" height="210" fill="#1e2030"/><rect width="58" height="210" fill="#14151f"/><rect x="13" y="14" width="32" height="32" rx="10" fill="#5a63c8"/><path d="M17 56h24" stroke="#2f3350" stroke-width="2"/><circle cx="29" cy="80" r="16" fill="#33364f"/><circle cx="29" cy="120" r="16" fill="#33364f"/><circle cx="29" cy="160" r="16" fill="#2c3a35"/><path d="M29 152v16M21 160h16" stroke="#4ff0a8" stroke-width="3"/><circle cx="29" cy="160" r="22" fill="none" stroke="#ffc04d" stroke-width="3"/><path d="M118 160H62M72 151l-10 9 10 9" fill="none" stroke="#ffc04d" stroke-width="3"/><text x="72" y="142" fill="#ffc04d" font-size="13" font-weight="700">Click this</text><rect x="72" y="18" width="100" height="8" rx="4" fill="#33364f"/><rect x="72" y="38" width="76" height="8" rx="4" fill="#33364f"/><rect x="72" y="58" width="88" height="8" rx="4" fill="#33364f"/>',
  gear: '<rect width="190" height="210" fill="#1e2030"/><rect width="190" height="34" fill="#282b41"/><text x="12" y="22" fill="#fff" font-size="13" font-weight="700">BMR</text><path d="M46 14l5 5 5-5" fill="none" stroke="#fff" stroke-width="2"/><rect x="5" y="4" width="62" height="26" rx="4" fill="none" stroke="#ffc04d" stroke-width="2.5"/><text x="78" y="22" fill="#ffc04d" font-size="12" font-weight="700">1. click here</text><rect x="10" y="42" width="170" height="52" rx="4" fill="#14151f"/><rect x="20" y="51" width="76" height="6" rx="3" fill="#33364f"/><rect x="14" y="64" width="162" height="24" rx="3" fill="#5a63c8"/><text x="22" y="80" fill="#fff" font-size="12">2. Server Settings</text><rect x="10" y="102" width="170" height="28" rx="4" fill="#282b41"/><text x="22" y="120" fill="#fff" font-size="12">3. Integrations</text><rect x="10" y="138" width="170" height="28" rx="4" fill="#282b41"/><text x="22" y="156" fill="#fff" font-size="12">4. Create Webhook</text><rect x="10" y="174" width="170" height="28" rx="4" fill="#5a63c8"/><text x="22" y="192" fill="#fff" font-size="12">6. Copy Webhook URL</text>'
@@ -4657,32 +4702,76 @@ NavCode() {
     if (p)
         return p
     if (A_PtrSize = 8) {
-        b := "QVeJyEmJ00WJz0FWQVVBVFVXVlNIg+xYTImEJLAAAABEi6wk0AAAAEiLjCTYAAAATIukJOAAAACFwHVCRA+vvCTAAAAAMdJFifhBOdAPjgMGAABFD7ZMkwFBD7YMk0iLnCSwAAAAQo0MSUUPtkyTAkQBycH5AogME0j/wuvMg/gCD4UGAgAA"
-        b .= "i0EMi3kIQbj///9/Me0x24lEJEBCjQStAAAAAEiYSIlEJChCjQSNAAAAAEG5////f0iYSIlEJCA5fCRAD4xuAQAAi0EEixGJRCQcOVQkHA+MVAEAAEiLhCTIAAAARA+/EA+/QAJBAdIB+ESJ1gnGD4gtAQAAQ410FQBEOf4Pjx8BAABBjXQF"
-        b .= "ADu0JMAAAAAPjw0BAAD/wElj9U1j0sdEJBgBAAAAQQ+vx0iJdCQQRInOSJhMAdBFMdJFOchBD03wSIlEJAiJdCRIRDlsJBgPjYoAAABIi0QkEL4BAAAATAHYSIlEJDBIi0QkCEgDhCSwAAAASIlEJDhIi0QkMA+2BDBBicZIi0QkOA+2BDCJ"
-        b .= "RCRERInwRIt0JEREKfBBicb32IlEJEREifAPSUQkREiDxgRBAcJBOfV/v0iLdCQoSItEJCBIAXQkEEgBRCQIRDlUJEh8CoNEJBgE6Wv///9FOdB+GonQKdiJ+ynrD6/AD6/bAdiD+BB+I0WJweseRTnRfiCJ0In+Kdgp7g+vwA+v9gHwg/gR"
-        b .= "RQ9NyusHRYnQif2J0//C6aL+////x+mI/v//QY1FArkEAAAAQYkcJJlBiWwkBPf5D6/AicGFwHUFuQEAAABEicCZ9/lBiUQkCLjnAwAAQYH5////f3QGRInImff5QYlEJAxBgfj///9/D5XA6cYDAACD+AN1VEyLhCSwAAAATWPNMclEOekP"
-        b .= "jbkAAAAx0kiLhCTIAAAASIu8JMgAAAAPv0ACRA+/FwHIQQ+vxwHQRAHQSJhBigQDQYgEEEj/wkE51X/L/8FNAcjruYtpEIP4BA+F9gAAAEUxwI1VAU2JBCREi0EI620PvzMPv0MCMf9EAc5EAcBBifZBCcZ5d2aDewQAD4SaAAAAgf+9AAAA"
-        b .= "fwxB/8NEOdoPjp0AAAD/xUiDwwZEOe18v0U500SJ0kWJDCRBD03TRYlEJASF0nV7MclBiUwkCLgBAAAA6esCAABEA0EURDlBDHxmRIsJRDlJBHztSIucJMgAAABFMdJFMdsx7euuQTn3fiI5hCTAAAAAfhlBD6/HAfBIi7QksAAAAEiYD7Y8"
-        b .= "Buli////Mf/pW////4H/ggAAAA+Obv///0H/wkQ50uld////RANJFOudQYlUJAg5URDpaAIAAItBFDHSx0QkHMC98P+JRCQ4i0EYSYkUJIlEJERBa8UGSYlUJAiLWQiJRCQwQY1B/olEJEiLhCTAAAAAg+gCiUQkTDlZDA+MFQIAAIsxOXEE"
-        b .= "D4wDAgAAMcBMi5QkyAAAAIlEJECJRCQIiUQkKIlEJCCJRCQYRDlsJBgPjX4BAABFD78KQQ+/QgJBAfEB2EGD+QEPjlkBAACD+AEPjlABAABEOUwkSA+ORQEAADlEJEwPjjsBAABBD79SCEUPv1oKQo08CkWNBAOJfCQQRAnHD4gcAQAARInP"
-        b .= "KdeJwkQp2kGJ/kEJ1g+IBgEAAESLXCQQOXwkEEQPTN9FOfsPjfAAAABBOdBBidNFD03YRDucJMAAAAAPjdgAAABBD6/HTWPJRQ+/WgRImEwByEUPv0oGSAOEJLAAAABED7YwRQ+vz0UB2U1j2UYPthwYRDoYRQ9C3kH32U1jyUYPtgwIi0Qk"
-        b .= "EEU5y0UPTctFD6/HQQ+v10EBwEiLhCSwAAAAAfpNY8CDfCREAEhj0kYPtgQARA+2HBB0F4tEJBi/DgAAAJn3///Ig/gCRQ9D2OsHRTnDRQ9M2P9EJAhFKdlEOUwkOH8G/0QkIOsE/0QkQLjs////QTnBRA9MyLg8AAAAQTnBRA9PyItEJEBE"
-        b .= "AUwkKAHARDnof2L/RCQYSYPCDOl3/v//i0QkQAHARDnof0prRCQICot8JDA5+Hw9aUQkIOgDAACZ93wkCEGJwGtEJCgKmfd8JAhBa9BkAcI5VCQcfRdBiTQkQYlcJARFiUQkCEGJRCQMiVQkHAHu6fT9//8B6+ni/f//gXwkHMG98P8PncAP"
-        b .= "tsBIg8RYW15fXUFcQV1BXkFfw5CQkJCQkJCQkA=="
+        b := "QVdFic9BVkFVQVRJidRVV1ZTSIHsiAAAAEyJhCTgAAAARIu0JAABAABIi5wkEAEAAIXJD4RSAwAAg/kCD4RJBAAAg/kDD4SlAwAAg/kED4ROBwAAg/kFD4TLCAAAg/kGD4QJDAAASIuEJAgBAABEi1AQi0AUiUQkMEiLhCQIAQAAi0AYSMcD"
+        b .= "AAAAAEjHQwgAAAAAiUQkOEiLhCQIAQAARItgCEQ7YAwPjykDAABDjQR2RIlUJChFiedFjWn+jTQAi4Qk8AAAAEG7wL3w/0iJnCQQAQAARIlcJERMi5QkCAEAAIPoAol0JEiJRCRQRIm0JAABAABEi6QkAAEAAEWJzkWLCkU7SgQPj1gCAABM"
+        b .= "iZQkCAEAAESLRCRQZg8fRAAARYXkD45LAwAAx0QkCAAAAAAxyUSJxUiLlCT4AAAAx0QkQAAAAADHRCQQAAAAAMdEJCAAAAAAZi4PH4QAAAAAAA+/Mg+/QgJEAc5EAfiD/gEPjloBAACD+AEPjlEBAABBOfUPjkgBAAA5xQ+OQAEAAEQPv1II"
+        b .= "D796CkWNHDJEjQQHRInbRAnDD4gjAQAAifNEKdNBicJBKfqJ30QJ1w+IDQEAAEE524nfQQ9N+0Q59w+N+wAAAEU50ESJ10EPTfg7vCTwAAAAD43kAAAAQQ+vxkhj9g+/egRImEgB8A+/cgZIA4Qk4AAAAEEPr/YB/khj/ol0JBgPtjAPtjw4"
+        b .= "QDo4D0L+i3QkGPfeSGP2D7YEMDnHD03HRQ+v1kiLvCTgAAAARQ+vxkEB2k1j0kUB2EYPthwXRItUJDhNY8BGD7YEB0WF0g+E+AEAAEGJyr+TJEmSQdHqTA+v10nB6iJBg+oBQYP6AUUPRsODRCRAAUQpwDlEJDAPj7cBAACDRCQgAUG47P//"
+        b .= "/0Q5wEEPTMBBuDwAAABEOcBBD0/AAUQkEItEJAgBwEQ54A+PoQEAAA8fRAAAg8EBSIPCDEE5zA+FgP7//4tEJAhBiegBwEE5xHxWi0QkQIt8JEiNBIABwDn4fEWLXCQQaUQkIOgDAACNDJsByYtcJECZi3wkRPf7icaJyJn3+2vWZAHCOfp+"
+        b .= "GUiLvCQQAQAAiVQkRESJD0SJfwSJdwiJRwyLRCQoQQHBSIuEJAgBAABEOUgED43D/f//TIuUJAgBAACLRCQoQQHHRTl6DA+Niv3//0SLXCRERTHAQYH7wb3w/0EPncDrTouUJPAAAAAxwEEPr9FMi4wk4AAAAExjwoXSfi9mDx+EAAAAAABB"
+        b .= "D7ZMhAFBD7YUhI0USkEPtkyEAgHKwfoCQYgUAUiDwAFJOcB12kUxwEiBxIgAAABEicBbXl9dQVxBXUFeQV/DRYX2fk5Mi4wk4AAAAEyLlCT4AAAATWPGMckx0g8fQABBD79CAkUPvxoByEEPr8cB0EQB2EiYQQ+2BARBiAQRSIPCAUk50HXY"
+        b .= "g8EBTQHBQTnOdcdBuAEAAADrjg8fRAAAg0QkCAHpRP7//2YPH0QAAEU52EUPTMPpG/7//0GJ6OnQ/v//D4W/DAAAx0QkQAAAAAAxyTHA6YX+//9Ii4QkCAEAAESJ8YPBAot4CItQDEGNRgUPScGJfCRAwfgCD6/AicE51w+PUA0AAEiLhCQI"
+        b .= "AQAAjWoBSWP+x0QkGP///3/HRCQoAAAAAEKNFL0AAAAAvv///39FifhMYxhEi1AESIl8JEhMY+rHRCQgAAAAAEKNBLUAAAAAiWwkcEGNUgFImEyJpCTYAAAATIlcJFhIiZwkEAEAAEiLnCT4AAAAiUwkYInxRIlUJFBFidqLfCRQQTn6D4+U"
+        b .= "AQAAi3wkQEgPvzNEiVQkRESJ1UQPv0sCSImcJPgAAABJifNEAdZBAflEic/B7x9Bif9DjTwxQYPBAUUPr8iJfCQQSIt8JFhJAftIi7wk4AAAAE1jyU0B2UwBz0GJyUSJ+esZDx+AAAAAAIPFAYPGAUiDxwE51Q+ECwEAAIX2eOqEyXXmRY0U"
+        b .= "NkU50Hzdi1wkEDucJPAAAAB/0EGD/gEPjjYDAACLXCQYiEwkMEmJ+0G8AQAAAESJTCQ4ielBOdlBid9Ii1wkSEUPTflIA5wk2AAAAEUx0g8fQABEiWQkCEG5AQAAAA8fRAAARw+2JAtCD7YsC0Qp5UGJ7EH33EQPSOVJg8EERQHiRTnOf91E"
+        b .= "i2QkCEU5+n8PQYPEBEgBw00B60U55n+0ic1Ei0wkOA+2TCQwRTnKD43IAAAAi1wkIESLfCRAQYnrRItkJChBKdtEiftEKeNFD6/bD6/bQQHbQYP7EA+P2gAAAIlsJCCDxQFFidGDxgFEiXwkKEiDxwE51Q+F9f7//0SLVCRESIucJPgAAABE"
+        b .= "icmDRCRAAYt0JHCLfCRAOfcPhUr+//+JyInOi0wkYEUxwD3///9/SIucJBABAABBD5XAhckPhE8FAACZ9/mJxot8JBi45wMAAIH/////f3QFifiZ9/mLfCQgiXMIiUMMiTuLfCQoiXsE6ZD8//9Ei3wkGEU5+g+NWf7//4tcJCBBietEi2Qk"
+        b .= "KEEp24tcJEBFD6/bRCnjD6/bQQHbQYP7EUUPTNdEiVQkGOkn/v//i1wkQESJTCQYRYnRiWwkIIlcJCjpDv7//0iLhCQIAQAAi0AQSMcDAAAAAIlEJAiNaAFIi4QkCAEAAESLWAhEOVgMD4zkAAAATIusJOAAAABEi6Qk8AAAAEiJnCQQAQAA"
+        b .= "SInDRIsTRDlTBA+MNwoAAEWF9g+OKQcAAGYPH0QAAEiJXCQIMfYx/0UxwEiLlCT4AAAA60NmkEE5z35UQTnEfk9BD6/HAchImEEPtkQFAGZFhckPhI4AAAA9vQAAAH42Dx+AAAAAAEGDwAFIg8IGRTnGD4SSAAAAD78KD79CAkQPt0oERAHR"
+        b .= "RAHYicsJw3mnZkWFyXTRg8cBOf1/ykiLXCQIRTnGfmiLUxRBAdJEOVMED41o////QQHTRDlbDA+NP////0iLnCQQAQAASIuEJAgBAABFMcCJawg5aBBBD53A6Qr7//+QPYIAAAAPjnX///+DxgE59X6kQYPAAUiDwgZFOcYPhW7///9Ii1wk"
+        b .= "CDn3SIuEJBABAAAPTfdEiRBEiVgEifWF9g+Fev///0iJw+kcBgAAZpBFMdLpUP3//0SLnCTwAAAATIusJOAAAAAx0kUPr9lJY8NMjQyFAAAAAEiLhCTgAAAATAHITo00CEiJRCQgS408DkqNNA9OjQQOS40sCEWF2345QQ+2BBRBD7ZcFAJF"
+        b .= "D7ZUFAEBwInZKdhEKdFIi1wkIEQp0MHhBMHgA0GJTBUAiQQTSIPCBEk50XXHi4Qk8AAAAEmJ8kSJ/kUx5EyLrCTgAAAASIn7TInBg+gBQQ+vx4lEJEREAfhNifdEi7Qk8AAAAIlEJBBMiUwkSEUxwEiJXCRQRIlcJHBIiXwkWEyJVCRgSIls"
+        b .= "JDBMiWwkaESJZCR0SIlMJChMicFIi4QkCAEAAEiFyUSLDIhIi0QkMEgPREQkKEeNVAkBSIlEJDhFhfYPjr4AAABEicpIiUwkGEyLZCRoMdtEibQk8AAAAPfaRTHbideNLB451n52SGPFRIlcJAiJ0UUxwIlUJEBNjXSE/EWNLBnrRGYPH4QA"
+        b .= "AAAAAEGNRA0ASJhFAwSEichEKciFwH4KjQQPSJhFK0SE/IXJeBJEicBEjRwLmU1j20H3+kOJBJ+DwQE5znQNQY0ECTnGf71FAwbrw0SLXCQIi1QkQEGDwwGJ6wH3RDmcJPAAAAAPhW3///9Ii0wkGESLtCTwAAAAhfYPjsAAAABEictEi2wk"
+        b .= "RESJz0GJ9PfbRQ+v4ffXSIlMJHiJ2A+v/kSJ6g+vxkQp6EyLbCQ4iUQkGEE53n53SGPCiVQkCInZRTHASY0sh4tEJBiJXCRARI0cEOtCDx+AAAAAAEONBBxImEUDBIeJyEQpyIXAfgpCjQQfSJhFKwSHhcl4D0SJwElj25lB9/pBiUSdAIPB"
+        b .= "AUEB80E5znQPQY0ECUE5xn+8RANFAOvAi1QkCItcJECDwgE5VCQQD4V3////SItMJHhIhcl1CrkBAAAA6T7+//9Ei1wkcEyLTCRIMcBIi1wkUEiLfCRYTItUJGBIi0wkKEiLbCQwRItkJHRFhdt+PkSLBAFEK0QFALrwAAAAQYH4wwMAAH8b"
+        b .= "RYXAQY1QA0EPSdBBuBD////B+gJEOcJBD0zQiRQDSIPABEk5wXXCQYP8AQ+E+gIAAEyLbCQgQbwBAAAATInT6YH9//+5AQAAAOms+v//RIuMJPAAAABFD6/PRYXJD450AgAASIuEJOAAAABJY8lIjRSIg+EBdBdIi4Qk4AAAAMcA////P0iD"
+        b .= "wARIOcJ0FscA////P0iDwAjHQPz///8/SDnCdepIi4Qk+AAAAEWNaf9FMcBFicpIi5wk+AAAAESJwQ+/QAIPvxNIi5wk4AAAAEEPr8dJid4B0EiYxwSDAAAAAESJ602J5YnIRTHkx0QkRAAAAABFidOD4AFEiWQkCEGJ3IlEJCiJTCRI6xKD"
+        b .= "RCQIAYtEJAhEOdgPhHUBAACLfCQIi1wkKESJ4Cn4hdsPRMdIY9BBD7ZsFQBJjRyWiwtAhO11BIXJdcSZiUwkOInOQbj/////Qff/SIlcJDBAiGwkIESJ20SJ5USNUP9BidGNev9FD6/XiXwkQIn6uf////9FjRwAQYncictECcN1CIPCAbkB"
+        b .= "AAAAidNECdsPiJcAAABBOdcPjo4AAABEOZwk8AAAAA+OgAAAAEKNHBJIY9tBizyeiXwkEIH/////P3RpQQ+2XB0AiFwkGITbdQSF/3VXhckPhNQAAABFhcAPhMsAAACJw0EPr99EAcsBy0hj20GAfB0AAHQwQ40cCkhj20GAfB0AAHQhD7Z8"
+        b .= "JCAPtlwkGAH7id+7BwAAAA+v34t8JBAB+zneD0/zg8EBg8IBg/kCD4VA////QYPAAYt8JEBEieNFAfpBg/gCD4UW////i0wkOEWJ40iLXCQwQYnsOc4PjZX+//+DRCQIAYtEJAiJM8dEJEQBAAAARDnYD4WL/v//i0wkSEWJ2kSJ44PBAYH5"
+        b .= "xwAAAH8ORItcJERFhdsPhTH+//9Bicjp+fT//w+2fCQgD7ZcJBgB+4nfuwUAAADpVf///0iLhCT4AAAASIucJPgAAAAPv0ACD78TSIucJOAAAABBD6/HAdBImMcEgwAAAADpGPX//0iLnCQQAQAARIkTRIlbBMdDCAAAAABBuAEAAADpjfT/"
+        b .= "/02J/kmJyEGJ9zHATInWRYXbfkVMi1QkIEiLnCTgAAAAixQHiwwGidUPr+oPr9HB/QSJLAOJzQ+v6Y1KD8H9BIXSD0jRQYksAsH6BEGJFABIg8AESTnBdchMiUwkGEiLtCTgAAAAMclEiVwkKEyJRCQQSIuEJAgBAACLvCTwAAAARItICEeN"
+        b .= "XAkBhf8PjpMAAABEicqJTCRARYnNMdv32onViddBOf9+ZolcJAhBifpFjSQpiflFKcpFMcBmDx+EAAAAAABBjQQJQTnHfgtBjUQNAEiYRAMEhkWF0n4LjUQNAEiYRCtEhvyFyXgSRInAQY0cDJlIY9tB9/tBiQSeg8EBQYPCAUE5z3W6i1wk"
+        b .= "CIPDAUQB/UUB/TmcJPAAAAB1g4tMJEBFhf8PjqUAAAC4AQAAAESJy0SJzUWJ/EQpyPfb99WJTCQwQQ+vx0GJ3Yu8JPAAAABFD6/vRQ+v4YlEJEBBD6/vRYnoidlFMdI5335TRIlsJAgPH4AAAAAAQY0ECTnHfgpDjQQESJhFAxSGichEKciF"
+        b .= "wH4LQo1EBQBImEUrFIaFyXgORInQTWPomUH3+0KJBK6DwQFFAfg5z3W+RItsJAhBg8UBRDlsJEB1lotMJDCDwQGD+QN0LUiLdCQgg/kBSA9FdCQQ6YT+//9Mi5QkCAEAAItEJChBAcFFO0oEfvPpEvL//0SLXCQoTItMJBhMi0QkEEWF2w+O"
+        b .= "2PL//0iLfCQgSIucJOAAAAAx9kSLLDNEiyQ3QYssMEU55UWJ4kUPTtUPr+0xyeslZg8fhAAAAAAAQo1EEQFEiepFiePR+CnCQSnDQQ+v0znqfEqJwUE5yn/fweECQbsIAAAAQbqAAAAAMdJmDx9EAABCjQQSicUPr+g5zQ9O0EHR+kGD6wF1"
+        b .= "6YkUM0iDxgRJOfEPhXv////pP/L//0SNUP/rsoXAdSrHRCQgAAAAAEUxwL7///9/uOcDAADHRCQoAAAAAOkB9f//i1MU6Wj2//+4////fzHSRTHAx0QkIAAAAAD3+cdEJCgAAAAAica45wMAAOnR9P//"
     } else {
-        b := "VYnlV1ZTg+xMi0UIi3UohcB1N4tdFA+vXRgx0jnTD469BQAAi3UMi30MD7Z0lgEPtgyXAfYB8Q+2dJcCAfGLdRDB+QKIDBZC69KD+AIPheUBAACLRSTHRfD///9/v////3+LWAiLQAyJRciLRSDB4AKJRcSLRRTB4AKJRdAxwIlF5IlF6Dld"
-        b .= "yA+MVAEAAItFJIsAiUXsi0Uki0AEiUXMi1XsOVXMD4wxAQAAi0UcD78Qi0XsAcKLRRyJ0Q+/QAIB2AnBD4gLAQAAi00gAdE7TRQPj/0AAACLTSABwTtNGA+P7wAAAEAPr0UUi03wx0XUAQAAAAHQiUXci0UgiUXYMcA5ffAPTM+JTbSLTdQ7"
-        b .= "TSB9YYtN2ANNDMdF4AEAAACJTcCLTdwDTRCJTbiLVcCLTeAPtgwKi1W4iU28i03gD7YUCotNvCnRicr32g9JyoNF4AQByItN4DlNIH/Pi03Ei1XQAU3YAVXcOUW0fAaDRdQE65c5RfB+J4tN6ItV7CnKidmJVeiLVeQp0YtV6A+vyQ+v0gHK"
-        b .= "g/oQfi6LffDrKTnHfjGLTeiLVewpyonZiVXgi1XkKdGLVeAPr8kPr9IByoP6EQ9N+OsMiUXwi0XsiV3kiUXo/0Xs6cP+//9D6aP+//+LRSC7BAAAAI1IAonImff7icEPr8iLReiJBotF5IlGBIXJdQW5AQAAAItF8Jn3+YlGCLjnAwAAgf//"
-        b .= "//9/dAWJ+Jn3+YlGDIF98P///38PlcDppgMAAIP4A3VDMfYxyTtNIA+NxgAAAIt9EDHAAfeJffCLXRwPv1MCD787i10MAcoPr1UUAcMB04oUO4t98IgUB0A5RSB12kEDdSDrwYtdJIt7EIl9yIP4BA+FCAEAADHJR4lOBIkOi1sI636LRegP"
-        b .= "vxCNBAox0olF4ItF6IlV5ItV4A+/QAIB2AnCD4mBAAAAi0XoZoN4BAAPhJ0AAACBfeS9AAAAfw7/RfCLRfA5xw+OngAAAP9F3INF6AaLRdw7RSB8p4t97Dl98IkOD0198IleBIX/dXwxyYlOCLgBAAAA6ccCAAADWBSLRSQ5WAx8aotFJIsI"
-        b .= "i0UkOUgEfOiLRRyJRegxwIlF7IlF8IlF3Ouri1XgOVUUfhg5RRh+Ew+vRRQDVRAPtgQCiUXk6V////8xwIlF5OlV////gX3kggAAAA+Obf////9F7ItF7Ola////i0UkA0gU65uJfgg5eBDpQQIAAItFJDHSx0XMwL3w/4tAFIlFtItFJItA"
-        b .= "GIlWDIlWCIlFsItFJIlWBIkWi0AIiUXoa0UgBolFuItFFIPoAolFqItFJItd6DlYDA+M7AEAAItFJIsAiUXsi0Uki13sOVgED4zKAQAAi0UciUXwMcCJReCJReSJRcCJRcSJRdCLRRiD6AKJRayLRdA7RSAPjUsBAACLRfCLXegPvxCLRewB"
-        b .= "wotF8A+/QAIB2IP6AQ+OHwEAAIP4AQ+OFgEAADlVqA+ODQEAADlFrA+OBAEAAIt98A+/TwiNHBGJXdwPv18KjTwDiX3Yi33cC33YD4jhAAAAidcpz4nBKdmJ+4l91AnLD4jMAAAAOX3cifsPTV3cO10UD426AAAAi13YOU3YD0zZO10YD42o"
-        b .= "AAAAi13wD69FFA+/ewYPr30UAdAPv1MEA0UQD7YYAdcPthQ4ONoPQtP33w+2BDg5wg9NwotV2A+vVRQPr00UiUW8i0XcA0UQD7YcEItF1ANFEIN9sAAPtgwIdBSLRdC/DgAAAJn3/0iD+AIPQ8vrBTnZD0zLi328/0XkKc85fbR/Bf9FxOsD"
-        b .= "/0XguOz///85xw9M+Lg8AAAAOccPT/iLReABfcABwDtFIH9U/0XQg0XwDOmp/v//i0XgAcA7RSB/PmtF5AqLfbg5+HwzaUXE6AMAAJn3feSJwWtFwAqZ933ka9FkAcI5Vcx9FIt97Itd6IlOCIlGDIk+iV4EiVXMi33IAX3s6Sf+//+LfcgB"
-        b .= "fejpBf7//4F9zMG98P8PncAPtsCDxExbXl9dw5CQkA=="
+        b := "VVdWU4PsWItEJGyLvCSEAAAAhcAPhE8DAACD+AIPhC4EAACD+AMPhIgDAACD+AQPhOAGAACD+AUPhLAIAACD+AYPhLsLAACLhCSIAAAAi0AQiUQkLIuEJIgAAACLQBSJRCQwi4QkiAAAAItAGIlEJDSLhCSMAAAAx0AIAAAAAMdADAAAAADH"
+        b .= "QAQAAAAAxwAAAAAAi4QkiAAAAItoCDtoDA+PAgMAAI0Ef8dEJDjAvfD/i7QkiAAAAAHAiWwkBIlEJDyLRCR4ibwkhAAAAIPoAolEJAiLLjtuBA+PXgIAAIksJIm0JIgAAACNtCYAAAAAi4QkhAAAAIXAD447AwAAi0QkfMdEJBwAAAAAMcnH"
+        b .= "RCQgAAAAAIucJIAAAACD6ALHRCQkAAAAAMdEJCgAAAAAiUQkFC6NdCYAiwQkD78Ti3wkBAHCD79DAgH4g/oBD45NAQAAg/gBD45EAQAAOVQkCA+OOgEAADlEJBQPjjABAAAPv3sID79zCo0sF4l8JBiNPAaJbCQMCf2JfCQQD4gOAQAAi3wk"
+        b .= "GInVKf2Jxyn3ie4J/g+I+AAAAIt0JAw57g9M9Tt0JHgPjeUAAACLdCQQOf4PTPc7dCR8D43SAAAAD69EJHgPv3MEAdAPv1MGD69UJHgDRCR0AfIPtjQQiVQkGInyOhAPthAPQvKJ8g+28otUJBj32g+2BBCLVCQMOcYPTcYDVCR0A2wkdIlE"
+        b .= "JBiLRCQQD69EJHgPtjQCi0QkeItUJDQPr8cPtnwFAIXSD4TtAQAAicq4kyRJktHq9+LB6gKD6gGD+gEPRveLRCQYg0QkIAEp8DlEJDAPj7EBAACDRCQoAbrs////OdAPTMK6PAAAADnQD0/CAUQkJItEJBwBwDuEJIQAAAAPj30AAACQg8EB"
+        b .= "g8MMOYwkhAAAAA+Fhf7//4tEJBwBwDmEJIQAAAB8WotEJCCLXCQ8jQSAAcA52HxJi1wkJGlEJCjoAwAAjRybAduLfCQgmff/icGJ2ItcJDiZ9/9r0WQBwjnafh2LnCSMAAAAizQkiVQkOIt8JASJM4l7BIlLCIlDDItcJCwBHCSLnCSIAAAA"
+        b .= "iwQkOUMED426/f//i7QkiAAAAItcJCwBXCQEi0QkBDlGDA+Ngv3//zHJgXwkOMG98P8PncGDxFhbicheX13Di1QkeA+vVCR8hdJ+MotEJHCLTCR0jTSQjbQmAAAAAA+2WAEPthCDwASDwQGNFFoPtlj+AdrB+gKIUf85xnXgMcmDxFiJyFte"
+        b .= "X13Dhf8PjiEFAACJvCSEAAAAi2wkdDH2i5wkgAAAADHAjbYAAAAAD79TAotMJHAPvzsB8g+vVCR4AcEB0Q+2FDmIVAUAicKDwAE5hCSEAAAAddSNRgEDrCSEAAAAOfIPhMcEAACJxuu2jbYAAAAAg0QkHAHpSv7//422AAAAADn+D0z36SD+"
+        b .= "//8PhV0KAADHRCQgAAAAADHbMcDpk/7//4uEJIgAAACJ+oPCAotwCItIDI1HBQ9Jwol0JBzB+AIPr8CJwznOD4/dDAAAi4QkiAAAAI1pAY0MvQAAAADHRCQk////f4lMJAiLTCR4izCLQATHRCQY////f8HhAsdEJCwAAAAAiUQkQIPAAYlM"
+        b .= "JAzHRCQoAAAAAIlEJBCJXCRIiWwkRIn9i0QkQDnGD49mAQAAi4QkgAAAAItcJByJdCQ8D79AAgHYicPB6x+JXCQUjRwog8ABiVwkIIucJIAAAAAPr0QkeANEJHQPvxOJRCQwjQwyifLrGY20JgAAAACLRCQQg8IBg8EBOcIPhAMBAACFyXjq"
+        b .= "gHwkFAB1441EDQA5RCR4fNmLRCQgO0QkfH/Pg/0BD459AwAAi1wkGItEJCSJVCQ0i3wkcIlMJDg5ww9NwwHvMduJRCQEi0QkMI00CLgBAAAALo20JgAAAACQiQQkugEAAAAujbQmAAAAAA+2DBYPtgQXKciJwffZD0jIg8IEAcs51X/mi0wk"
+        b .= "BIsEJDnLfxOLTCQIg8AEAc+LTCQMAc45xX+4i1QkNItMJDiLRCQYOcMPjcEAAACLdCQoidCLfCQcKfCJ/okEJItEJCwpxosEJA+v9g+vwAHwg/gQD4/RAAAAi0QkEIlUJCiDwgGDwQGJXCQYiXwkLDnCD4X9/v//i3QkPINEJBwBi1wkRItE"
+        b .= "JBw52A+Fef7//4tEJBiLXCRIMck9////fw+VwYXbD4SABQAAmff7iUQkGIt8JCS45wMAAIH/////f3QFifiZ9/uLnCSMAAAAi3wkKIt0JCyJO4t8JBiJQwyJcwSJewiDxFiJyFteX13Di3wkJDn7D41n/v//i3QkKInQKfCLdCQciQQki0Qk"
+        b .= "LCnGiwQkD6/2D6/AAfCD+BEPTN+JXCQk6Tj+//+LRCQYiVQkKIlcJBiJRCQki0QkHIlEJCzpG/7//4uEJIgAAACLnCSIAAAAi0AQg8ABiUQkDIuEJIwAAADHQAQAAAAAxwAAAAAAi4QkiAAAAItACIkEJDlDDA+M5AAAAIm8JIQAAACJ2osq"
+        b .= "OWoED4wXCgAAi4QkhAAAAIXAD45GAQAAjbYAAAAAiVQkEIuMJIAAAAAx28dEJAgAAAAAx0QkBAAAAADrRJA5RCR4flU5VCR8fk8Pr1QkeANEJHQPtgQQZoX2D4SeAAAAPb0AAAB+N420JgAAAACDwwGDwQY5nCSEAAAAD4SsAAAAD78Bizwk"
+        b .= "D79RAg+3cQQB6AH6iccJ13mlZoX2dNCDRCQEAYt0JAyLRCQEOfB8v4tUJBA5nCSEAAAAfnWLQhQBxTlqBA+NVP///wEEJIscJDlaDA+NJf///4ucJIwAAACLRCQMMcmJQwiLnCSIAAAAOUMQD53B6U37//+NdgA9ggAAAA+OZf///4NEJAgB"
+        b .= "i3QkDItEJAg58H2Vg8MBg8EGOZwkhAAAAA+FVP///4tUJBCLXCQIi0QkBIs0JDnDD03Di5wkjAAAAIlEJAyJK4lzBIXAD4Vj////6xKNdgCLhCSMAAAAixwkiSiJWASLhCSMAAAAx0AIAAAAALkBAAAA6cP6//8x2+kC/f//i1wkeA+vXCR8"
+        b .= "MdKLfCR0jQSdAAAAAIlcJBwBx4l8JCABx40sB4l8JDCNfAUAjTQHAfCJdCQoiUQkLIXbfkiJLCSJfCQEi3wkcA+2BJcPtnSXAg+2XJcBi2wkdAHAifEp8CnZKdiLXCQgweEEweADiUyVAIkEk4PCATlUJBx1yossJIt8JASLRCR8i1wkeIls"
+        b .= "JESJ7jHJweMCg+gBD69EJHiJHCSLXCQwiUQkQI0Eg4lEJDyLRCR0iUQkOIuEJIgAAADHRCQ0AAAAAIl0JEiLKItEJCiJfCRMiUwkUIlEJCSNXC0Ai3wkfI1DAYlEJASF/w+OpwAAAInoi3QkOIt8JDCJXCRU99gx0olEJBiNBK0AAAAAKcaJ"
+        b .= "fCQIi3wkeI0E7olEJAyLRCR4AeiJRCQQi0QkGDHbicE5x35JiVQkFOstkItEJAwDHIiJyCnohcB+BCtcjvyFyXgOidiZ93wkBItUJAiJBIqDwQE5z3QSjUQNADnHf8yLRCQQA1yG/OvJi1QkFIsEJIPCAQFEJAgBRCQMAcY5VCR8dZWLXCRU"
+        b .= "i3QkeIX2D47KAAAAiwQkie6LfCQkMdL33g+vxol0JBQBx4nwi3QkQCnoiXwkEIPoAQ+vRCR4KfDB4AKJRCQkjUMBD69EJHiJRCQMi0QkPIlEJAiLRCQUOUQkfH5ii1wkCItEJCSJVCQYi3wkEItMJBSNNBgx2+syjXQmAItEJAwDHIaJyCno"
+        b .= "hcB+Aisehcl4CYnYmfd8JASJB4sEJIPBAQHHAcY5TCR8dBGNBCk5RCR8f8mLRCQIAxjryItUJBiDRCQIBIPCAYNEJBAEOVQkeA+Fff///4N8JDQBdB+LhCSIAAAAx0QkNAEAAACLaASLRCQsiUQkJOlG/v//i1wkHIt0JEgxwIt8JEyLTCRQ"
+        b .= "hdt+PYtcJCiLbCQsixSDK1SFAL3wAAAAgfrDAwAAfxWF0o1qAw9I1b0Q////wfoCOeoPTeqJLIaDwAE5RCQcdceD+QEPhNMCAACLRCQguQEAAACJ/olEJDjpsf3//7sBAAAA6X36//+LXCR4D69cJHyLRCR0iVwkMI0MmIXbfi6JyinCg+IE"
+        b .= "dBGLRCR0xwD///8/g8AEOcF0FMcA////P4PACMdA/P///z85wXXsi4QkgAAAAIucJIAAAAAxyQ+/QAIPr0QkeA+/E4tcJHQB0McEgwAAAACLXCQwhdsPjmD8//+JyIlMJDSLXCQwvgEAAACD4AHHRCQsAAAAAIlEJBzrDY1GATnzD4STAQAA"
+        b .= "icaLTCQcidiNVv+LfCR0KfCFyYtMJHAPRMIPtgwBjSyHi30AiEwkGITJdQSF/3XFmYl8JBD3fCR4iXQkJIlcJCiJbCQgif2NSP+JRCQMD69MJHiJVCQIAdG6/////4tcJAy4/////4nvAdOJHCSJw4lUJAQJ07sBAAAAD0TDixwki3QkCIna"
+        b .= "AcYJ8g+IJwEAADt0JHgPjR0BAAA7XCR8D40TAQAAi3QkdI00jossholsJBSB/f///z8PhPkAAACLdCRwAc4PtjQGifKE0nUIhe0PheEAAACFwA+E4gAAAItsJASF7Q+E1gAAAItsJAwPr2wkeItUJAgB1QNsJHCAfAUAAA+E1QAAAItUJHCA"
+        b .= "PAoAD4THAAAAD7ZsJBiLVCQEiRwkifMPtvMB9b4HAAAAD6/1i1wkFAHei1wkEDnzD07ziXQkEIPAAYP4Ag+FHf///4n9g8IBA0wkeIP6Ag+F+/7//4tEJBCJ74t0JCSLbCQgi1wkKDnHD454/v//iUUAjUYBx0QkLAEAAAA58w+Fbf7//4tM"
+        b .= "JDSDwQGB+ccAAAAPj1z1//+LXCQshdsPhSP+///pS/X//5CJHCSLVCQE64QPtmwkGItUJASJHCSJ8w+28wH1vgUAAADpUf///4P4AXULi1QkBIn96WX///8xwOmM/v//iywki7QkiAAAAItEJCwBxTtuBH716Yb0//+LVCQci2wkRDHAhdJ+"
+        b .= "Q4tUhQCLDIeLdCR0idMPr9oPr9HB+wSJHIaJy4t0JCAPr9mNSg/B+wSF0g9JyokchotcJCjB+QSJDIODwAE5RCQcdb2LVCR0MduJ2YnWi4QkiAAAAItoCI1ELQCJRCQYg8ABiUQkBItEJHyFwA+OnwAAAItEJDCJ94nqiUwkLPfaiXQkJDHb"
+        b .= "i3QkeIlEJAiNBK0AAAAAKceJVCQUidqNBO+JRCQMi0QkFDHbicE5xn5DiVQkEI20JgAAAACNRA0AOcZ+B4tEJAwDHIiJyCnohcB+BCtcj/yFyXgOidiZ93wkBItUJAiJBIqDwQE5znXMi1QkEIsEJIPCAQFEJAgBRCQMAcc5VCR8dZuLdCQk"
+        b .= "i0wkLIt8JHiF/w+OsQAAAIs8JInriUwkJDHS99uJ+IlcJBQPr8MB8IlEJBCJ2ItcJDAp6IPoAQ+vxwHYiUQkDItEJBiDwAEPr0QkeIlEJAiLRCQUOUQkfH5Qi3QkDIt8JBCJVCQYMduLTCQUZpCNRA0AOUQkfH4Hi0QkCAMchonIKeiFwH4C"
+        b .= "Kx6FyXgJidiZ93wkBIkHiwQkg8EBAccBxjlMJHx1yItUJBiDRCQQBIPCAYNEJAwEOVQkeHWTi0wkJIPBAYP5A3QRi3QkIIP5AQ9FdCQo6Wb+//+LdCQchfYPjiX4//8xwIlEJASLdCQEi1wkIItEJHSLLLOLBLA56IkEJA9PxTHJicOLRCQo"
+        b .= "izywD6//6yAujbQmAAAAAIsUJI1EGQGJ7tH4KcIpxg+v1jn6fE+JwTnLf+TB4QK/CAAAALuAAAAAMdIujXQmAI0EGonFD6/oOc0PTtDR+4PvAXXsi0QkBItcJHSJFIODwAGJRCQEOUQkHA+Fbv///+mI9///jVj/666FwHUsx0QkKAAAAAAx"
+        b .= "ybjnAwAAx0QkLAAAAADHRCQY////f+kT9f//i0IU6aL2//+4////fzHSMcnHRCQoAAAAAPf7x0QkLAAAAACJRCQYuOcDAADp4vT//5CQkJCQkJCQkJCQkJA="
     }
     len := 0
     DllCall("crypt32\CryptStringToBinaryW", "WStr", b, "UInt", 0, "UInt", 1, "Ptr", 0, "UInt*", len, "Ptr", 0, "Ptr", 0)
@@ -5011,7 +5100,39 @@ NavWordMiss(img, W) {
 
 ; check points of the word (x, y from its middle at 1440p, 1 = white / 0 = dark), scaled to this screen
 NavWord(which, z) {
-    if (which = 1) {
+    if (which = 3) {                                ; PRESENTS
+        s := "56,6,1 -73,24,0 -124,-14,1 134,-24,0 -38,13,1 37,27,0 124,8,1 -134,-24,0 7,-14,1 -17,-24,0 -78,-14,1 72,-24,0 91,-14,1 103,27,0 24,13,1 -125,27,0 -23,-13,1 -21,27,0 -91,1"
+        s .= "3,1 -84,-24,0 -9,12,1 28,-22,0 83,13,1 70,12,0 -122,13,1 134,11,0 -50,-14,1 -51,-23,0 38,-14,1 -100,7,0 115,-14,1 103,-21,0 -103,-6,1 8,22,0 -57,5,1 -47,22,0 59,-14,1 -13"
+        s .= "3,2,0 103,10,1 94,3,0 -75,4,1 -109,-23,0 8,4,1 50,-17,0 39,4,1 6,-24,0 75,-13,1 -94,27,0 22,-14,1 57,27,0 -43,-1,1 83,27,0 -89,-2,1 123,27,0 103,-6,1 131,-7,0 -9,-11,1 -3"
+        s .= "4,-22,0 -24,11,1 -68,-20,0 83,-1,1 -110,20,0 -115,1,1 72,-4,0 21,0,1 88,-24,0 -18,-1,1 118,-24,0 114,0,1 -7,21,0 -91,-14,1 23,22,0 -112,-14,1 48,16,0 114,14,1 -134,16,0 -"
+        s .= "70,-6,1 93,17,0 -39,-14,1 -33,21,0 -49,13,1 -60,27,0 45,-5,1 70,26,0 -57,-6,1 -134,-11,0 13,13,1 40,-24,0 58,-4,1 -96,-22,0 -8,2,1 -121,-24,0 -124,-4,1 60,-24,0 -71,13,1 "
+        s .= "-5,-20,0 6,-5,1 134,23,0 38,13,1 -84,21,0 83,-10,1 17,-23,0 -26,-5,1 113,23,0 -124,5,1 -113,10,0 107,-13,1 -99,18,0 60,13,1 47,26,0 -57,13,1 93,27,0 -51,-1,1 126,-19,0 -8"
+        s .= "2,1,1 -104,27,0 -17,14,1 0,27,0 -91,5,1 132,2,0"
+    } else if (which = 4) {                                ; UNLOCK
+        s := "-96,10,1 -88,-21,0 97,15,1 109,29,0 4,-5,1 18,-25,0 55,-15,1 -33,29,0 -45,7,1 80,-25,0 -74,-14,1 47,29,0 53,16,1 -108,29,0 -24,-15,1 -35,-24,0 95,-14,1 7,23,0 -17,15,1 -7"
+        s .= "0,18,0 26,12,1 109,-6,0 76,2,1 53,-5,0 -98,-14,1 -8,-6,0 26,-10,1 78,25,0 -75,8,1 -108,0,0 42,0,1 -62,-25,0 -56,-9,1 17,0,0 8,13,1 41,-25,0 77,-15,1 -86,2,0 -60,15,1 101,"
+        s .= "-25,0 -40,-12,1 -108,-25,0 -26,1,1 -87,29,0 78,15,1 -13,26,0 64,9,1 27,26,0 89,5,1 -15,-25,0 13,-14,1 -50,17,0 -85,16,1 60,-23,0 -61,2,1 106,11,0 -97,-2,1 2,-20,0 64,-8,1"
+        s .= " -49,-16,0 29,1,1 62,24,0 44,-11,1 94,25,0 -77,-3,1 -59,29,0 43,11,1 -104,15,0 -6,14,1 97,0,0 88,-6,1 -75,-23,0 -38,-1,1 -46,29,0 -38,15,1 30,-19,0 -26,11,1 38,20,0 17,16"
+        s .= ",1 -13,5,0 -51,-1,1 -107,-13,0 6,4,1 -75,29,0 79,-6,1 -86,-10,0 -22,-7,1 -97,24,0 83,0,1 52,6,0 -61,-14,1 109,-17,0 20,-14,1 -2,29,0 -38,6,1 16,29,0 79,8,1 90,-22,0 8,-10"
+        s .= ",1 -8,-17,0 -61,-5,1 -24,24,0 -22,6,1 -98,-23,0 93,10,1 70,-21,0 -79,13,1 -25,-25,0 59,13,1 -45,-25,0 -95,-8,1 86,20,0 40,-6,1 51,-25,0 -59,8,1 36,29,0 -91,14,1 107,20,0 "
+        s .= "-98,4,1 70,29,0"
+    } else if (which = 5) {                                ; OPEN
+        s := "-97,5,1 76,28,0 98,-29,1 -103,-19,0 5,12,1 -20,29,0 -44,-16,1 100,-35,0 71,16,1 26,-20,0 -39,30,1 -46,-21,0 45,-16,1 -77,30,0 -80,-30,1 28,27,0 -65,10,1 64,-21,0 15,-16,1"
+        s .= " 104,3,0 -15,-10,1 -8,-6,0 94,-1,1 -50,12,0 45,11,1 -75,-35,0 71,-14,1 -103,13,0 -20,14,1 -48,43,0 -42,7,1 56,7,0 -66,-13,1 -72,-6,0 -97,-17,1 15,5,0 28,0,1 102,28,0 -82,"
+        s .= "16,1 87,-14,0 98,16,1 4,26,0 22,16,1 -31,-2,0 2,-5,1 51,29,0 77,1,1 82,7,0 -29,-15,1 -24,-22,0 92,-16,1 37,-2,0 51,-3,1 6,-19,0 -67,-27,1 45,-21,0 -59,-2,1 -10,13,0 15,-1"
+        s .= ",1 104,-18,0 -13,3,1 -54,-5,0 -91,-6,1 -92,-32,0 -45,19,1 40,15,0 58,-13,1 -34,20,0 -39,-5,1 -82,-19,0 27,-12,1 -93,26,0 -32,14,1 -84,5,0 -91,-26,1 -65,19,0 -91,13,1 -60,"
+        s .= "-29,0 -72,16,1 -104,-3,0 98,-9,1 -33,38,0 6,3,1 -51,28,0 13,16,1 86,-29,0 -61,-20,1 64,-6,0 7,-12,1 89,21,0 29,11,1 65,18,0 -67,1,1 17,-9,0 71,-5,1 16,22,0 71,7,1 -86,-7,"
+        s .= "0 92,10,1 104,16,0 -19,-3,1 -13,-17,0 45,3,1 27,6,0 92,-24,1 76,-18,0 -21,-15,1 -35,-18,0 45,-8,1 93,5,0 51,16,1 40,27,0 -36,-12,1 82,-4,0 -59,-10,1 -27,8,0 -98,-9,1 34,-"
+        s .= "13,0 -45,0,1 0,16,0"
+    } else if (which = 6) {                                ; THANKS
+        s := "-18,20,1 -53,14,0 143,-23,1 149,-25,0 -143,-23,1 56,36,0 56,-25,1 -149,-26,0 -89,24,1 -119,36,0 98,22,1 10,-15,0 35,23,1 121,34,0 -92,-25,1 85,-15,0 143,23,1 -91,-30,0 -1"
+        s .= "28,15,1 -1,36,0 -59,-2,1 48,-30,0 7,-10,1 -29,-16,0 111,-10,1 -115,-1,0 66,8,1 -82,36,0 -28,-11,1 149,11,0 33,-4,1 88,21,0 -120,-10,1 41,4,0 8,17,1 116,0,0 -62,24,1 -32,3"
+        s .= "7,0 -85,-1,1 -64,-15,0 121,12,1 -8,8,0 -41,13,1 27,29,0 141,0,1 -120,-29,0 79,-10,1 -80,8,0 95,2,1 146,36,0 78,24,1 -134,16,0 55,24,1 62,-8,0 52,-6,1 15,9,0 -14,1,1 -30,1"
+        s .= "4,0 -110,-24,1 -59,36,0 -127,-24,1 -137,-7,0 -42,-4,1 -98,21,0 -72,-10,1 31,-15,0 51,9,1 62,16,0 -28,6,1 132,-13,0 113,24,1 129,15,0 2,4,1 101,36,0 29,10,1 -98,-11,0 -32,"
+        s .= "24,1 78,4,0 108,7,1 105,-16,0 -128,1,1 107,17,0 21,-10,1 76,36,0 -65,10,1 -48,-5,0 -92,11,1 44,22,0 -85,-14,1 -12,-10,0 137,-12,1 149,-7,0 69,-4,1 -17,28,0 100,-8,1 -115,"
+        s .= "17,0 -122,24,1 -70,22,0 -120,8,1 -80,-18,0 120,-5,1 63,-24,0 51,-16,1 -98,5,0 72,16,1 -45,28,0 -19,10,1 134,-29,0 -19,-8,1 -134,32,0 -135,-18,1 -26,-1,0 -118,-19,1 12,28,"
+        s .= "0 -92,-8,1 45,-11,0 57,2,1 -135,-29,0 137,16,1 -4,22,0"
+    } else if (which = 1) {
         s := "-20,13,1 63,8,0 56,-14,1 -62,-21,0 -55,-14,1 -7,26,0 13,-14,1 -55,26,0 33,14,1 -11,-21,0 -17,-14,1 34,-21,0 -47,12,1 30,25,0 7,13,1 -29,6,0 -36,-6,1 65,-21,0 52,6,1 -62,3"
         s .= ",0 29,-4,1 -39,-21,0 -2,-3,1 52,26,0 14,0,1 -34,26,0 -51,-1,1 11,24,0 -20,-1,1 65,-6,0 42,-5,1 48,-21,0 -5,9,1 65,22,0 1,-14,1 -21,24,0 -38,5,1 41,18,0 26,-14,1 -62,16,0 "
         s .= "36,4,1 -29,17,0 54,-4,1 -45,24,0 -32,-14,1 -62,-7,0 49,14,1 21,21,0 15,14,1 41,-15,0 6,0,1 2,25,0 -17,6,1 -48,-21,0 45,4,1 -43,-13,0 -5,-10,1 39,26,0 29,5,1 -54,18,0 -40,"
@@ -5414,13 +5535,15 @@ ShopNextRestock() {
 
 ; one line for the Crates tab: what happens next, or why nothing happens
 ShopStatus() {
-    global ShopAuto, ShopNow, ShopNextAt, running, paused
+    global ShopAuto, ShopNow, PresNow, ShopNextAt, running, paused
     if (!ShopAuto)
         return "Off: BMR will not go to the shop"
     if (!ShopPicked())
         return "Pick at least one crate below"
     if (!running)
         return "Goes at every restock (XX:X0) while running"
+    if (PresNow)
+        return "Fetching Santa's present"
     if (ShopNow)
         return "On a shop trip now"
     if (paused)
@@ -5920,6 +6043,8 @@ ShopInterrupted(logF) {
 
 ; used by every reset and while collecting: the menu must never stay open
 ShopCloseIfOpen(why) {
+    if (PresCloseIfOpen(why))
+        return true
     if (!IsObject(ShopFindX()))
         return false
     logF := A_ScriptDir "\BMR_shop.txt"
@@ -6681,7 +6806,7 @@ ClipStatus() {
     if (ClipApp = "off")
         return "Off: rare find messages are sent without a clip."
     if (ClipKeys[ClipApp] = "")
-        return "Enter the hotkey that saves the last 15 seconds."
+        return "Enter the hotkey that saves a clip in " (ClipApp = "obs" ? "OBS" : "Medal") "."
     q := ClipHotkey(ClipKeys[ClipApp])
     if (!IsObject(q))
         return q
@@ -6810,13 +6935,18 @@ ClipFiles(dir) {
     return list
 }
 
+; how much of the clip is kept: 25 seconds for a find of 1 in 1,000,000,000 or rarer, otherwise 15
+ClipSecs(rarity) {
+    return (RegExMatch(rarity, "1/([\d,]+)", m) && StrReplace(m1, ",") + 0 >= 1000000000) ? 25 : 15
+}
+
 ; starts a clip for a find whose name was first seen at t0 (tick count). Returns the clip, or "" when clips are off.
-ClipStart(t0) {
+ClipStart(t0, rarity := "") {
     global ClipApp, ClipKeys, ClipJobs
     if (ClipApp = "off")
         return ""
     q := ClipHotkey(ClipKeys[ClipApp])
-    c := {state: "wait", press: t0 + 5000, hot: q, dir: ClipDir(), began: A_TickCount, file: "", src: "", why: "", pass: 1}
+    c := {state: "wait", press: t0 + 5000, hot: q, dir: ClipDir(), began: A_TickCount, file: "", src: "", why: "", pass: 1, secs: ClipSecs(rarity)}
     if (!IsObject(q))
         c.state := "failed", c.why := "no clip hotkey set"
     else
@@ -6886,13 +7016,13 @@ ClipStep(c) {
             ClipShrink(c)
         } else if (sz > 20000 && sz <= 7800000) {
             c.file := c.out, c.state := "done"
-            DebugLog("clip: ready, " Round(sz / 1000000, 1) " MB, " Round((now - c.press) / 1000) " s after the hotkey (" c.src ")")
+            DebugLog("clip: ready (last " c.secs " s), " Round(sz / 1000000, 1) " MB, " Round((now - c.press) / 1000) " s after the hotkey (" c.src ")")
         } else
             ClipFail(c, "ffmpeg could not make a small copy of " c.src)
     }
 }
 
-; the last 15 seconds, at most 720p high, small enough for any Discord server (8 MB)
+; the last 15 (or 25) seconds, at most 720p high, small enough for any Discord server (8 MB)
 ClipShrink(c) {
     static num := 0
     ff := FfmpegPath()
@@ -6908,8 +7038,8 @@ ClipShrink(c) {
     c.out := A_Temp "\bmr_clip_" num "_" c.pass ".mp4", src := c.src, out := c.out
     if (FileExist(out))
         FileDelete, %out%
-    br := Round(3500 * 0.7 ** (c.pass - 1))
-    cmd := """" ff """ -hide_banner -loglevel error -nostdin -y -sseof -15.3 -i """ src """ -map 0:v:0 -map 0:a:0? -vf ""scale=-2:'min(720,ih)',fps=60"" -c:v libx264 -preset veryfast -threads 4 -b:v " br "k -maxrate " Round(br * 1.1) "k -bufsize " br "k -pix_fmt yuv420p -c:a aac -b:a 128k -ac 2 -movflags +faststart """ out """"
+    br := Round(Min(3500, 58000 / c.secs - 170) * 0.7 ** (c.pass - 1))      ; a longer clip gets fewer bits per second, for the same size
+    cmd := """" ff """ -hide_banner -loglevel error -nostdin -y -sseof -" c.secs + 0.3 " -i """ src """ -map 0:v:0 -map 0:a:0? -vf ""scale=-2:'min(720,ih)',fps=60"" -c:v libx264 -preset veryfast -threads 4 -b:v " br "k -maxrate " Round(br * 1.1) "k -bufsize " br "k -pix_fmt yuv420p -c:a aac -b:a 128k -ac 2 -movflags +faststart """ out """"
     Run, %cmd%, %A_Temp%, Hide UseErrorLevel, pid
     if (ErrorLevel || !pid) {
         ClipFail(c, "ffmpeg.exe could not be started")
@@ -7058,14 +7188,17 @@ UI_SetWatch(kind, val) {
         CollectOn := val
     else if (kind = "stay")
         StayOn := val
-    else
+    else if (kind = "santa") {
+        UI_SetPres(val)
+        return
+    } else
         return
     IniWrite, %val%, %iniFile%, Macro, %kind%
 }
 
 WatchJson() {
-    global CollectOn, StayOn
-    return "{""collect"":" (CollectOn ? 1 : 0) ",""stay"":" (StayOn ? 1 : 0) "}"
+    global CollectOn, StayOn, PresOn
+    return "{""collect"":" (CollectOn ? 1 : 0) ",""stay"":" (StayOn ? 1 : 0) ",""santa"":" (PresOn ? 1 : 0) "}"
 }
 
 ; true while BMR only looks (not collecting, not on a shop trip, not rejoining)
@@ -7481,4 +7614,1038 @@ BagDigits() {
         T.Push(o)
     }
     return T
+}
+; ------------------------------ SANTA'S PRESENTS ------------------------------
+; Every 30 minutes a present can be opened at Santa's pile. The present icon at the bottom right says "Ready!" then.
+; The pile is somewhere else in every biome, so it is looked for on the map: it is the only place where many
+; different colours sit right next to each other. The walk avoids lamps, rocks and edges.
+; The big green button is only clicked when it is the free "Open!": the word itself has to be there, and nothing
+; else. The "Skip" button (Robux) has a price, a Robux sign and red digits on it, and is never clicked.
+
+LoadPres() {
+    global PresOn, iniFile
+    IniRead, v, %iniFile%, Presents, on, 1
+    PresOn := (v = 0) ? 0 : 1
+}
+
+UI_SetPres(val) {
+    global PresOn, PresNextTry, PresTries, iniFile
+    PresOn := val ? 1 : 0, PresNextTry := 0, PresTries := 0
+    IniWrite, %PresOn%, %iniFile%, Presents, on
+}
+
+; true when a present is waiting
+PresDue() {
+    global PresOn, PresReady, PresNextTry, ShopNow
+    return PresOn && PresReady && !ShopNow && A_TickCount >= PresNextTry
+}
+
+; ---------- the icon ----------
+; looks through the whole icon row, because other icons push the present along: "ready", "timer" or "" (no present icon)
+PresLook() {
+    global R
+    static icon := "26:7b6f47 27:968648 28:7d565f 29:71515a 30:a99749 31:605745 36:453448 37:e8a333 38:fcc438 39:fdba32 40:fdbf34 41:fbbc35 42:d49739 46:6d4b5a 47:fba176 48:fab538 49:faaa2c 50:f57529 51:f67c29 52:f89b24 53:fbab2f 54:f27261 55:4c2b44 57:7e525e 58:fdc374 59:fdd746 60:fd8d59 61:fe8374 62:f96f69 63:f4653d 64:fdbf25 65:f17343 66:5b2d48 69:ee9d5c 70:fddb51 71:fd8864 72:fc8174 73:ea3a4f 74:ed4d3d 75:fdc026 76:ba462b 80:e99963 81:fde359 82:fa6449 83:f96460 84:da203c 85:df362b 86:fcbb1f 87:b23e30 91:e38053 92:fdd13e 93:f86b4f 94:f5575a 95:d1223c 96:df4132 97:fbae0e 98:a83332"
+    T := HudIcons()
+    if (!IsObject(T))
+        return ""
+    if (!T.HasKey("present")) {
+        c := []
+        for _, e in StrSplit(icon, " ") {
+            q := StrSplit(e, ":"), v := "0x" q[2]
+            c.Push([q[1] + 0, v >> 16 & 255, v >> 8 & 255, v & 255])
+        }
+        T["present"] := c
+    }
+    S := HudGrab(1720), res := "", sw := S.w, sh := S.h
+    Loop, 15
+    {
+        k := 15 - A_Index                              ; usually the leftmost one
+        cx := sw - (68.5 + k * 109.45) * R
+        if (cx < 50 * R)
+            continue
+        hit := false
+        for _, sft in [[0, 0], [0, -4], [0, 4], [-4, 0], [4, 0]] {
+            sc := HudScore(HudCells(S, k, sft[1], sft[2]), "present", 22)
+            if (sc < 22) {
+                hit := true
+                break
+            }
+            if (sc = 999 && A_Index = 1)
+                break
+        }
+        if (!hit)
+            continue
+        ; the text under it: green letters = "Ready!", white digits = the countdown
+        green := 0, white := 0, y := Round(sh - 60 * R)
+        while (y < sh - 20 * R) {
+            x := Round(cx - 54 * R)
+            while (x < cx + 54 * R) {
+                c := NumGet(S.bits + (y * sw + x) * 4, "UInt"), cr := c >> 16 & 255, cg := c >> 8 & 255, cb := c & 255
+                if (cg > 190 && cg - cb > 70 && cg - cr > 25)
+                    green++
+                else if (cr > 220 && cg > 220 && cb > 220)
+                    white++
+                x++
+            }
+            y++
+        }
+        res := (green > 500 * R * R && white < 200 * R * R) ? "ready" : ((white > 300 * R * R) ? "timer" : "")
+        break
+    }
+    DllCall("SelectObject", "Ptr", S.dc, "Ptr", S.obm), DllCall("DeleteObject", "Ptr", S.bm), DllCall("DeleteDC", "Ptr", S.dc)
+    return res
+}
+
+; one look, every 5 seconds while the macro runs; "Ready!" counts when it is there twice in a row
+PresStep() {
+    global PresReady, PresNext, PresHits, PresOn
+    PresNext := A_TickCount + 5000
+    if (!PresOn)
+        return
+    st := PresLook()
+    if (st = "ready") {
+        PresHits++, PresNext := A_TickCount + (PresHits < 2 ? 900 : 5000)
+        if (PresHits >= 2 && !PresReady)
+            PresReady := true, DebugLog("santa: a present is ready")
+    } else if (st = "timer")
+        PresHits := 0, PresReady := false
+}
+
+; ---------- one whole trip ----------
+PresTrip() {
+    global ShopNow, PresNow, PresReady, PresNextTry, PresTries, PresHits, PresNext, CycleStart, CurBiome, BName, restartReq
+    static cut := 0
+    logF := A_ScriptDir "\BMR_santa.txt", sz := 0
+    try FileGetSize, sz, %logF%
+    if (sz > 300000)
+        try FileDelete, %logF%
+    ShopNow := true, PresNow := true, res := "", biome0 := CurBiome
+    NavLog(logF, "`r`n=== " A_Now "  trip to Santa's presents" (PresTries ? ", retry " PresTries : "") ", screen " A_ScreenWidth "x" A_ScreenHeight ", biome " BName[CurBiome])
+    JS("toast", "Going to Santa's presents")
+    try {
+        CycleStart := A_TickCount
+        ResetAndAim()
+        res := PresWalk(logF)
+        if (res = "stopped")
+            throw "stopped"
+        if (res = "ok")
+            res := PresVisit(logF)
+    } catch e {
+        if (!IsObject(e))
+            throw e
+        res := "error: " e.Message " (line " e.Line ")"
+    } finally {
+        ShopNow := false, PresNow := false
+        NavKeys("")
+        ReleaseKeys()
+        CycleStart := A_TickCount
+    }
+    NavLog(logF, "trip result: " res)
+    PresHits := 0, PresNext := 0
+    if (res = "ok" || res = "not ready") {
+        PresReady := false, PresTries := 0, cut := 0, PresNextTry := A_TickCount + 20000
+        if (res = "ok")
+            DebugLog("santa: present opened"), JS("toast", "Santa's present opened")
+        return
+    }
+    if ((CurBiome != biome0 || restartReq) && cut < 5) {
+        cut++                                          ; the bio changed, so the pile has moved: just start over
+        return
+    }
+    PresTries++
+    DebugLog("santa try " PresTries " failed: " res)
+    if (PresTries >= 3) {
+        PresTries := 0, cut := 0, PresNextTry := A_TickCount + 300000
+        JS("toast", "Santa's presents: trying again in 5 minutes", 1)
+    }
+}
+
+; ---------- finding the pile ----------
+; may the pile be here? The main island up to the collecting area, without the crate shop.
+PresPlace(x, y) {
+    return y > 3.6 && y < 8.2 && x > -3 && x < 4.4 && !(x < -1.95 && y > 4.9 && y < 7.7)
+}
+
+; colour variety around a map area: list of {s: strength, x, y} (map), strongest first
+PresFind(S, x0, y0, x1, y1, most := 4) {
+    k := A_ScreenHeight / 1440, ca := Cos(S.ang), sa := Sin(S.ang)
+    u0 := 99999, v0 := 99999, u1 := -99999, v1 := -99999
+    for _, c in [[x0, y0], [x1, y0], [x0, y1], [x1, y1]] {
+        ox := c[1] - S.x, oy := c[2] - S.y
+        NavToScreen(ca * ox - sa * oy, sa * ox + ca * oy, S.D, u, v)
+        u0 := Min(u0, u), u1 := Max(u1, u), v0 := Min(v0, v), v1 := Max(v1, v)
+    }
+    m := 28 * k, hx := A_ScreenWidth / 2, hy := A_ScreenHeight / 2
+    gx0 := Max(600 * k, hx + u0 - m), gy0 := Max(60 * k, hy + v0 - m), gx1 := Min(A_ScreenWidth - 60 * k, hx + u1 + m), gy1 := Min(A_ScreenHeight - 200 * k, hy + v1 + m)
+    if (gx1 - gx0 < 3 * m || gy1 - gy0 < 3 * m)
+        return []
+    g := ShopGrab(gx0, gy0, gx1 - gx0, gy1 - gy0, buf)
+    if (!IsObject(g))
+        return []
+    w := g.w, h := g.h
+    VarSetCapacity(wk, w * h * 28 + 64, 0), VarSetCapacity(win, 12, 0)
+    NumPut(Max(0, Round(k - 0.3)), win, 0, "Int"), NumPut(Round(9 * k), win, 4, "Int"), NumPut(Round(16 * k), win, 8, "Int")
+    DllCall(NavCode(), "Int", 5, "Ptr", &buf, "Ptr", &wk, "Int", w, "Int", h, "Ptr", 0, "Int", 0, "Ptr", &win, "Ptr", 0, "Cdecl Int")
+    st := Max(2, Round(4 * k)), pts := [], y := Round(20 * k)
+    while (y < h - 20 * k) {
+        x := Round(20 * k)
+        while (x < w - 20 * k) {
+            q := NumGet(wk, (y * w + x) * 4, "Int")
+            if (q >= 4) {
+                NavToGround(g.x + x - hx, g.y + y - hy, S.D, ox, oy)
+                mx := S.x + ca * ox + sa * oy, my := S.y - sa * ox + ca * oy
+                if (PresPlace(mx, my) && mx >= x0 && mx <= x1 && my >= y0 && my <= y1)
+                    pts.Push([q, mx, my])
+            }
+            x += st
+        }
+        y += st
+    }
+    out := [], look := Max(most, 3) + 4
+    Loop, % look
+    {
+        b := 0
+        for _, p in pts
+            if (p[1] > b)
+                b := p[1], pkx := p[2], pky := p[3]
+        if (!b)
+            break
+        ; the middle of the strong spots around the best one
+        sm := 0, sx := 0, sy := 0, keep := []
+        for _, p in pts {
+            d := (p[2] - pkx) ** 2 + (p[3] - pky) ** 2
+            if (d < 0.2 && p[1] >= 0.75 * b)
+                sm += p[1], sx += p[1] * p[2], sy += p[1] * p[3]
+            if (d >= 0.36)
+                keep.Push(p)
+        }
+        ox := sx / sm - S.x, oy := sy / sm - S.y
+        NavToScreen(ca * ox - sa * oy, sa * ox + ca * oy, S.D, u, v)
+        c := {s: b * PresMix(buf, w, h, hx + u - g.x, hy + v - g.y, 13 * k), x: sx / sm, y: sy / sm}, pts := keep
+        i := out.Length() + 1
+        while (i > 1 && out[i - 1].s < c.s)
+            i--
+        out.InsertAt(i, c)
+    }
+    while (out.Length() > most)
+        out.Pop()
+    return out
+}
+
+; presents have warm AND cold colours next to each other. Lava, fire and lamps are only warm, ice and
+; water only cold: those count for much less. 0.04 - 1
+PresMix(ByRef buf, w, h, mx, my, rad) {
+    y := Max(0, Round(my - rad)), y1 := Min(h - 1, Round(my + rad)), x0 := Max(0, Round(mx - rad)), x1 := Min(w - 1, Round(mx + rad))
+    n := 0, cold := 0, warm := 0
+    while (y <= y1) {
+        x := x0
+        while (x <= x1) {
+            c := NumGet(buf, (y * w + x) * 4, "UInt"), cr := c >> 16 & 255, cg := c >> 8 & 255, cb := c & 255
+            n++, x++, mx2 := (cg > cb) ? cg : cb
+            if (mx2 > 45 && mx2 - cr > 14)
+                cold++
+            else if (cr > 60 && cr >= cg && cr - cb > 22)
+                warm++
+        }
+        y++
+    }
+    return n ? (0.2 + 0.8 * Min(1, cold / n / 0.06)) * (0.2 + 0.8 * Min(1, warm / n / 0.10)) : 0.04
+}
+
+; lava pits: [x, y, radius]. Never walked into, and never taken for the pile.
+PresLava(bio) {
+    return (bio = "hell") ? [[2.1, 5.5, 0.72], [-3.4, 9.4, 0.7]] : []
+}
+
+; places that are known already: the last one that worked in this biome, or where it was seen on screenshots
+PresKnown(bio) {
+    global iniFile
+    static def := {overworld: "1.36,5.68", arctic: "-0.10,5.50", hell: "0.82,5.98"}
+    if (bio = "")
+        return ""
+    IniRead, v, %iniFile%, PresentSpots, %bio%, %A_Space%
+    v := Trim(v)
+    if (v = "")
+        v := def[bio]
+    return RegExMatch(v, "^(-?[\d.]+),(-?[\d.]+)$", m) ? [m1 + 0, m2 + 0] : ""
+}
+
+; where the pile can be, best first
+PresCandidates(S, bio, logF) {
+    known := PresKnown(bio), L := []
+    Loop, 3
+    {
+        for _, c in PresFind(S, -3, 3.6, 4.4, 8.2) {
+            hit := false
+            for _, q in L
+                if ((q.x - c.x) ** 2 + (q.y - c.y) ** 2 < 0.09) {
+                    q.s += c.s, q.n++, hit := true
+                    break
+                }
+            if (!hit)
+                L.Push({s: c.s, n: 1, x: c.x, y: c.y})
+        }
+        Sleep, 180
+        NavTrack(S, 14 * A_ScreenHeight / 1440)
+    }
+    out := []
+    for _, q in L {
+        hit := false
+        for _, lv in PresLava(bio)
+            if ((q.x - lv[1]) ** 2 + (q.y - lv[2]) ** 2 < lv[3] ** 2)
+                hit := true
+        if (hit)
+            continue
+        if (q.n < 2)                                   ; only there for a moment: a player or an effect
+            continue
+        q.s := q.s / 3
+        for _, lp in NavLamps()                        ; a lamp and its glow
+            if ((q.x - lp[1]) ** 2 + (q.y - lp[2]) ** 2 < 0.07)
+                q.s *= 0.5
+        if (IsObject(known) && (q.x - known[1]) ** 2 + (q.y - known[2]) ** 2 < 0.25)
+            q.s *= 1.6
+        i := out.Length() + 1
+        while (i > 1 && out[i - 1].s < q.s)
+            i--
+        out.InsertAt(i, q)
+    }
+    txt := ""
+    for i, q in out
+        txt .= (i > 1 ? ",  " : "") Round(q.x, 2) "," Round(q.y, 2) " (" Round(q.s, 1) ")"
+    NavLog(logF, "colourful places on the map: " (txt = "" ? "none" : txt) (IsObject(known) ? "   known for " bio ": " known[1] "," known[2] : ""))
+    if (out.Length() && out[1].s < 5)
+        out := []
+    while (out.Length() > 3)
+        out.Pop()
+    if (IsObject(known)) {
+        hit := false
+        for _, q in out
+            if ((q.x - known[1]) ** 2 + (q.y - known[2]) ** 2 < 0.25)
+                hit := true
+        if (!hit) {                                    ; nothing really stands out: the known place first
+            clear := out.Length() && out[1].s >= 9 && (out.Length() < 2 || out[1].s >= 1.6 * out[2].s)
+            out.InsertAt(clear ? 2 : 1, {s: 0, x: known[1], y: known[2]})
+        }
+    }
+    return out
+}
+
+; ---------- the way there ----------
+; cost of walking over every 0.1 x 0.1 piece of the map (0 = never, 1 = good ... 8 = only if there is no other way);
+; 100 x 100 pieces from -4.6, -0.9 on
+PresCosts() {
+    static s := ""
+    if (s = "") {
+        s := "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+        s .= "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002222111111111111220000000000000000000000000000000000000000000000"
+        s .= "00000000000000000000000000000000000022221111111111112200000000000000000000000000000000000000000000000000000000000000000000000000000000002222111111111111220000000000000000000000000000000000000000000000"
+        s .= "00000000000000000000000000000000000022221111111111112200000000000000000000000000000000000000000000000000000000000000000000000000000000002222111111111111220000000000000000000000000000000000000000000000"
+        s .= "00000000000000000000000000000000000022221111111111112200000000000000000000000000000000000000000000000000000000000000000000000000000000002222111111111111220000000000000000000000000000000000000000000000"
+        s .= "00000000000000000000000000000000000022221111111111112200000000000000000000000000000000000000000000000000000000000000000000000000000000002222111111111111220000000000000000000000000000000000000000000000"
+        s .= "00000000000000000000000000000000000022221111111111112200000000000000000000000000000000000000000000000000000000000000000000000000000000002222111111111111220000000000000000000000000000000000000000000000"
+        s .= "00000000000000000000000000000000000022221111111111112200000000000000000000000000000000000000000000000000000000000000000000000000000000002222255552222222220000000000000000000000000000000000000000000000"
+        s .= "00000000000000000000000000000000000022222500552222222200000000000000000000000000000000000000000000000000000000000000000000000000000000002222250005222222220000000000000000000000000000000000000000000000"
+        s .= "00000000000000000000000000000000000022222500552222222200000000000000000000000000000000000000000000000000000000000000000000000000000000002222225552555200000000000000000000000000000000000000000000000000"
+        s .= "00000000000000000000000000000000000022222222215005000000000000000000000000000000000000000000000000000000000000000000000000000000000000002222222215500500000000000000000000000000000000000000000000000000"
+        s .= "00000000000000000000000000000000000002222222155000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000022211555000000000000000000000000000000000000000000000000000"
+        s .= "00000000000000000000000000000000000000000022111220000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000211122000000000000000000000000000000000000000000000000000"
+        s .= "00000000000000000000000000000000000000000002111220000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000011122000000000000000000000000000000000000000000000000000"
+        s .= "00000000000000000000000000000000000000000000111220000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000011150000000000000000000000000000000000000000000000000000"
+        s .= "00000000000000000000000000000000000000000000111500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000011150000000000000000000000000000000000000000000000000000"
+        s .= "00000000000000000000000000000000000000000000111500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000011150000000000000000000000000000000000000000000000000000"
+        s .= "00000000000000000000000000000000000000000000111500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000011150000000000000000000000000000000000000000000000000000"
+        s .= "00000000000000000000000000000000000000000000111500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000011150000000000000000000000000000000000000000000000000000"
+        s .= "00000000000000000000000000000000000000000000111500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000011150000000000000000000000000000000000000000000000000000"
+        s .= "00000000000000000000000000000000000000000000111500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000011150000000000000000000000000000000000000000000000000000"
+        s .= "00000000000000000000000000000000000000000000111500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000011150000000000000000000000000000000000000000000000000000"
+        s .= "00000000000000000000000000000000000000000000111500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000011150000000000000000000000000000000000000000000000000000"
+        s .= "00000000000000004444444444442244444222222255111524444444444444444444444444220000000000000000000000000000000000000004444444444444224444224442555551152444444444444444444444444422200000000000000000000000"
+        s .= "00000000000000444444444444442244442244425000512224444444444444444444444444222220000000000000000000000000000000000044444444444444224444224442500052222444444444444444444444444422222200000000000000000000"
+        s .= "00000000000004444444444444442444442244425555522224444444444444444444444444422222200000000000000000000000000000000444444444444444244444222222115522222444444444444444444444444442222222000000000000000000"
+        s .= "00000000000004444444444444442444442222211112222224444444888444444444444444422222222222000000000000000000000000004444444444444444244444222211112222777777774888884444444444444442222222222222200000000000"
+        s .= "00000000000044444444444444442444442221111222227777777778888822222222222222222222222222222000000000000000000000004444444444444444222222221111224444774442777888882222222222222222222222222222200000000000"
+        s .= "00000000000444444444444444442222222551122244447744422748888844444444444444222222222222222000000000000000000000044444444444444444222222555522224444774442224488844444444444444422222222222222200000000000"
+        s .= "00000000000444444444444444422222255005522244447744422246664444444444444444222222222222222200000000000000000000000004444444444442222211500552624444774442224666644444444444444422222222222222220000000000"
+        s .= "00000000000000044444444444422221115555266644444774422246664444444444444444222222222222222200000000000000000000000004444444444442221111255222664444477442224444444444444444444422222222222222220000000000"
+        s .= "00000000000000000000004444422111122222226664444774422244444444444444444444222222222222222200000000000000000000000000000000444442211122222222266444444442224444444444444444444422222222222222220000000000"
+        s .= "00000000000000000000004444421112222222222222222255522244444444444444444444222222222222222200000000000000000000000000000000225552111222222222222222222522224444444444444444444422222222222222220000000000"
+        s .= "00000000000000000000002500551122222225555444444422222244444444444444444444222222222222222220000000000000000000000000000000250005112222225500554444442222224444444444444444444422222222222222222220000000"
+        s .= "00000000000000000000002500552222222255005544444422222244444444444444444444222222222222222222220000000000000000000000000000225552222222222555522222252227724444444444444444444422222222222222222222200000"
+        s .= "00000000000000000000002222224444444444552222255555777774444444444444444444222222222222222222222220000000000000000000000000222222444444444444444445000777777444444444444444444422222222222222222222222200"
+        s .= "00000000000000000000002222224444444444444444450007777772244444444444444444222222222222222222222222200000000000000000000000000022444444444444444445505577777222222222222222222222222222222222222222222220"
+        s .= "00000000000000000000000000224444444444444444445552277222222222222222222222222222222222222222222222200000000000000000000000000024444444444444444444444222222222222222222222222222222222222222222222222220"
+        s .= "00000000000000000000000000244444444444444444444442222222222222222222222222222222222222222222222222200000000000000000000000000024444444444444444444444222222222222222222222222222222222222222222222222220"
+        s .= "00000000000000000000000000244444444444444444444442222222222222222222222222222222222222222222222222200000000000000000000000000024444444444444444444444222222222222222222222222222222222222222222222222220"
+        s .= "00000000000000000000000000222222222222222222222222222222222222222222222222222222222222222222222222200000000000000000000000000022222222222222222222222222222222222222222222222222222222222222222222222220"
+        s .= "00000000000000000000000000222222222222222222222222222222222222222222222222222222222222222222222222200000000000000000000000000022222222222222222222222222222222222222222222222222222222222222222222222220"
+        s .= "00000000000000000000000000222222222222222222222222222222222222222222222222222222222222222222222222200000022000000000000000000022222222222222222222222222222222222222222222222222222222222222222222222220"
+        s .= "00000220000000000000000000222222222222222222222222222222222222222222222222222222222222222222222222200000222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222220"
+        s .= "00002222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222200000222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222220"
+        s .= "00002222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222200000222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222220"
+        s .= "00022222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222200002222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222220"
+        s .= "00022222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222200002222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222220"
+        s .= "00022222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222200002222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222220"
+        s .= "00222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222200022222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222220"
+    }
+    return s
+}
+
+; distance to the goal from everywhere. bumps = places where it got stuck before.
+PresField(gx, gy, bumps, bio := "") {
+    static cost, F, c0 := [0, 10, 14, 20, 30, 45, 70, 110, 170]
+    s := PresCosts()
+    VarSetCapacity(cost, 10000, 0), VarSetCapacity(F, 40000, 0)
+    Loop, Parse, s
+        NumPut(c0[A_LoopField + 1], cost, A_Index - 1, "UChar")
+    for _, b in PresLava(bio)
+        PresDisc(cost, b[1], b[2], b[3], 0)
+    for _, b in bumps
+        PresDisc(cost, b[1], b[2], 0.13, 250)
+    PresDisc(cost, gx, gy, 0.3, 10)                    ; the pile itself can always be reached
+    VarSetCapacity(c, 4, 0), NumPut(PresCell(gx, -4.6), c, 0, "Short"), NumPut(PresCell(gy, -0.9), c, 2, "Short")
+    DllCall(NavCode(), "Int", 6, "Ptr", &cost, "Ptr", &F, "Int", 100, "Int", 100, "Ptr", &c, "Int", 0, "Ptr", 0, "Ptr", 0, "Cdecl Int")
+    return &F
+}
+
+PresCell(v, from) {
+    return Min(99, Max(0, Floor((v - from) * 10)))
+}
+
+PresDisc(ByRef cost, x, y, rad, val) {
+    Loop, 100
+    {
+        cy := A_Index - 1, my := -0.85 + cy * 0.1
+        if (Abs(my - y) > rad)
+            continue
+        Loop, 100
+        {
+            cx := A_Index - 1, mx := -4.55 + cx * 0.1
+            if ((mx - x) ** 2 + (my - y) ** 2 <= rad * rad)
+                NumPut(val, cost, cy * 100 + cx, "UChar")
+        }
+    }
+}
+
+; distance at a map position, in between the pieces
+PresDist(F, x, y) {
+    fx := (x + 4.55) * 10, fy := (y + 0.85) * 10, ix := Floor(fx), iy := Floor(fy), fx -= ix, fy -= iy
+    if (ix < 0 || iy < 0 || ix > 98 || iy > 98)
+        return 1000000000
+    sum := 0, ws := 0
+    for _, q in [[0, 0, (1 - fx) * (1 - fy)], [1, 0, fx * (1 - fy)], [0, 1, (1 - fx) * fy], [1, 1, fx * fy]] {
+        v := NumGet(F + 0, ((iy + q[2]) * 100 + ix + q[1]) * 4, "Int")
+        if (v < 0x3fffffff)
+            sum += v * q[3], ws += q[3]
+        else if (q[3] > 0.45)
+            return 1000000000
+    }
+    return ws ? sum / ws + (1 - ws) * 400 : 1000000000
+}
+
+; the walking keys that lead there fastest; stays with the keys in use unless others are clearly better
+PresDir(S, F, now, goal) {
+    static dirs := [["w", 0, 1], ["wd", 0.7071, 0.7071], ["d", 1, 0], ["sd", 0.7071, -0.7071], ["s", 0, -1], ["sa", -0.7071, -0.7071], ["a", -1, 0], ["wa", -0.7071, 0.7071]]
+    ca := Cos(S.ang), sa := Sin(S.ang), best := "", bv := 1000000000, dx := goal[1] - S.x, dy := goal[2] - S.y, len := Sqrt(dx * dx + dy * dy)
+    reach := Min(0.24, Max(0.1, len))
+    for _, q in dirs {
+        mx := ca * q[2] + sa * q[3], my := -sa * q[2] + ca * q[3]
+        if (len < 0.35)                                ; right in front of it: straight on
+            v := -(mx * dx + my * dy)
+        else {
+            v := PresDist(F, S.x + mx * reach, S.y + my * reach)
+            if (v < 1000000000)
+                v := Max(v, PresDist(F, S.x + mx * reach / 2, S.y + my * reach / 2) - reach * 500)
+        }
+        if (q[1] == now)
+            v -= (len < 0.35) ? 0.02 : 18
+        if (v < bv)
+            bv := v, best := q[1]
+    }
+    return best
+}
+
+; the word in the "E ..." bubble: "presents", "view", "talk", "unlock" or ""
+PresBubble() {
+    static W := {}, last := 1, hs := 0, turn := 0, names := ["view", "talk", "presents", "unlock"]
+    if (hs != A_ScreenHeight)
+        W := {}, hs := A_ScreenHeight
+    q := A_ScreenHeight / 1440
+    img := NavGrab(A_ScreenWidth / 2 - 340 * q, A_ScreenHeight / 2 - 260 * q, 680 * q, 420 * q)
+    if (!IsObject(img))
+        return ""
+    Loop, 5
+    {
+        z := (A_Index = 1) ? last : Round(0.85 + 0.05 * (turn := Mod(turn + 1, 15)), 2)
+        if (!IsObject(W[z]))
+            W[z] := [NavWord(1, z), NavWord(2, z), NavWord(3, z), NavWord(4, z)]
+        b := 7, nm := ""
+        for i, n in names {
+            m := NavWordMiss(img, W[z][i])
+            if (m < b)
+                b := m, nm := n
+        }
+        if (nm != "") {
+            last := z
+            return nm
+        }
+    }
+    return ""
+}
+
+; walks to the pile and opens its menu. "ok" = the menu is open.
+PresWalk(logF) {
+    global stopRequested, NavGK, paused, running, PlayerName, CurBiome
+    NavKeys(""), NavGK := "", S := "", t0 := A_TickCount
+    while (!IsObject(S) && A_TickCount - t0 < 8000) {
+        if (stopRequested)
+            return "stopped"
+        S := NavFindSquare()
+        if (!IsObject(S))
+            Sleep, 300
+    }
+    if (!IsObject(S)) {
+        try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_nosquare.png", 0.5)
+        return "could not find the white spawn square around the player"
+    }
+    bio := CurBiome
+    if (bio = "") {
+        h := HudScan()
+        bio := h.biome
+    }
+    NavLog(logF, "square found: " Round(S.score / 10) "%, size " Round(S.side, 1) " px, slant " Round(S.ang * 57.3, 1) " deg, player at " Round(S.x, 2) ", " Round(S.y, 2) ", biome " (bio = "" ? "unknown" : bio))
+    L := PresCandidates(S, bio, logF)
+    try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_santa.png", 0.5)
+    if (!L.Length())
+        return "could not see Santa's pile on the map"
+    bumps := [], cand := 0, goal := "", aim := "", around := [], F := 0, keys := "", taps := 0, tapT := 0, lookT := 0, seeT := 0, menuT := 0, other := "", firm := false
+    t0 := A_TickCount, seenT := t0, markX := S.x, markY := S.y, markT := t0, tries := 0, logT := 0, wide := false, arrived := false, res := "", byGround := false
+    while (res = "") {
+        if (stopRequested) {
+            res := "stopped"
+            break
+        }
+        if (paused) {
+            NavKeys(""), keys := "", hold := A_TickCount
+            while (paused && !stopRequested)
+                Sleep, 50
+            hold := A_TickCount - hold, t0 += hold, seenT += hold, markT += hold
+            continue
+        }
+        if (!IsObject(goal)) {                         ; the next place to try
+            cand++
+            if (cand > L.Length()) {
+                res := "E PRESENTS did not show up anywhere"
+                break
+            }
+            goal := [L[cand].x, L[cand].y], aim := goal, bumps := [], firm := false, tries := 0
+            around := [[0, -0.3], [-0.3, 0], [0.3, 0], [0, 0.3]]
+            F := PresField(goal[1], goal[2], bumps, bio)
+            NavLog(logF, "walking to " Round(goal[1], 2) ", " Round(goal[2], 2))
+            markT := A_TickCount, seenT := markT
+        }
+        now := A_TickCount
+        if (now - t0 > 90000) {
+            res := "took longer than 90 seconds"
+            break
+        }
+        ; --- did one of the E taps open the menu already? ---
+        if (taps && now - menuT > 130) {
+            menuT := now
+            if (IsObject(PresMenu())) {
+                res := "ok"
+                break
+            }
+        }
+        ; --- where am I ---
+        reach := (wide ? 90 : Min(90, 22 + (now - seenT) * 0.12)) * A_ScreenHeight / 1440
+        if (NavTrack(S, reach, wide ? 0 : Max(1, now - seenT), wide)) {
+            seenT := A_TickCount, wide := false, byGround := false
+            NavGroundKey(S)
+        } else if (NavGroundStep(S)) {
+            seenT := A_TickCount, byGround := true
+        } else {
+            if (now - seenT > (taps ? 120 : 350))
+                NavKeys(""), keys := ""
+            if (running && PlayerName != "" && now - seenT > 350 && CutsceneUp()) {
+                hold := A_TickCount
+                while (!stopRequested && A_TickCount - hold < 30000 && CutsceneUp())
+                    ShopWait(400)
+                hold := A_TickCount - hold, t0 += hold, seenT += hold, markT += hold
+                continue
+            }
+            if (now - seenT > 4000) {
+                res := "lost sight of the map at " Round(S.x, 2) ", " Round(S.y, 2)
+                break
+            }
+            Sleep, 20
+            markT := A_TickCount
+            continue
+        }
+        dx := goal[1] - S.x, dy := goal[2] - S.y, dist := Sqrt(dx * dx + dy * dy)
+        ; --- closer by, look again exactly where the pile is ---
+        if (dist < 2.6 && dist > 0.45 && now - seeT > 400) {
+            seeT := now
+            C := PresFind(S, goal[1] - 0.55, goal[2] - 0.55, goal[1] + 0.55, goal[2] + 0.55, 1)
+            if (C.Length() && C[1].s >= 5) {
+                nx := C[1].x, ny := C[1].y, firm := true
+                if ((nx - goal[1]) ** 2 + (ny - goal[2]) ** 2 > 0.0064) {
+                    goal := [goal[1] + 0.6 * (nx - goal[1]), goal[2] + 0.6 * (ny - goal[2])], aim := goal
+                    F := PresField(goal[1], goal[2], bumps, bio)
+                }
+            }
+        }
+        if (now - logT > 400) {
+            logT := now
+            NavLog(logF, Round((now - t0) / 1000, 1) "s  at " Round(S.x, 2) ", " Round(S.y, 2) "  to go " Round(dist, 2) "  keys " (keys = "" ? "-" : keys) (byGround ? "  by ground" : "  seen " Round(S.score / 10) "%"))
+        }
+        ; --- the bubble. E is never pressed when it belongs to somebody else ---
+        if (dist < 1.4 && now - lookT > 50) {
+            lookT := now, b := PresBubble()
+            if (b = "presents") {
+                NavKeys(""), keys := "", NavGK := "", wide := true
+                NavLog(logF, "E PRESENTS is there at " Round(S.x, 2) ", " Round(S.y, 2) " - pressing E")
+                Loop, 3
+                {
+                    KeySend("e"), taps++
+                    t1 := A_TickCount
+                    while (A_TickCount - t1 < 1300 && !stopRequested && res = "") {
+                        Sleep, 70
+                        if (IsObject(PresMenu()))
+                            res := "ok"
+                    }
+                    if (res != "" || PresBubble() != "presents")
+                        break
+                }
+                if (res != "")
+                    break
+                markT := A_TickCount, seenT := markT
+                continue
+            }
+            if (b != "" && b != other)
+                other := b, NavLog(logF, "the bubble says E " Format("{:U}", b) " - not pressing it")
+            if (b != "")
+                tapT := A_TickCount + 400              ; somebody else's bubble: keep E alone for a while
+            else if (dist < 0.8 && now - tapT > 330) {  ; no bubble (seen) yet: tap E while walking up to it
+                tapT := now, taps++
+                KeySend("e")
+            }
+        }
+        ax := aim[1] - S.x, ay := aim[2] - S.y
+        if (arrived || Sqrt(ax * ax + ay * ay) < 0.1) {
+            NavKeys(""), keys := "", arrived := false, t1 := A_TickCount, b := "", n := 0
+            while (A_TickCount - t1 < 900 && !stopRequested) {
+                NavTrack(S, 40 * A_ScreenHeight / 1440)
+                b := PresBubble()
+                if (b = "presents" || IsObject(PresMenu()))
+                    break
+                if (b = "" && A_TickCount - t1 > 250 * (n + 1) && n < 2)
+                    n++, taps++, KeySend("e")
+                Sleep, 40
+            }
+            NavGK := "", wide := true, lookT := 0, menuT := 0, markT := A_TickCount, seenT := markT
+            if (b = "presents" || IsObject(PresMenu()))
+                continue
+            if (around.Length()) {
+                q := around.RemoveAt(1), aim := [goal[1] + q[1], goal[2] + q[2]]
+                markX := S.x, markY := S.y
+            } else {
+                NavLog(logF, "no E PRESENTS at " Round(S.x, 2) ", " Round(S.y, 2) (b != "" ? " (E " Format("{:U}", b) " instead)" : ""))
+                goal := ""
+            }
+            continue
+        }
+        ; --- stuck? ---
+        if (Sqrt((S.x - markX) ** 2 + (S.y - markY) ** 2) > 0.08)
+            markX := S.x, markY := S.y, markT := now
+        else if (now - markT > 550 && keys != "") {
+            if (dist < 0.5) {
+                arrived := true
+                continue
+            }
+            tries++
+            NavLog(logF, "blocked at " Round(S.x, 2) ", " Round(S.y, 2) " (keys " keys "), try " tries)
+            if (tries > 14) {
+                res := "stuck at " Round(S.x, 2) ", " Round(S.y, 2)
+                break
+            }
+            if (Mod(tries, 2)) {                       ; jump first: most of it is just a step
+                KeySend("{Space}")
+                Sleep, 350
+            } else {                                   ; remember this place and take another way
+                for _, q in [["w", 0, 1], ["wd", 0.7, 0.7], ["d", 1, 0], ["sd", 0.7, -0.7], ["s", 0, -1], ["sa", -0.7, -0.7], ["a", -1, 0], ["wa", -0.7, 0.7]]
+                    if (q[1] == keys)
+                        bumps.Push([S.x + 0.17 * q[2], S.y + 0.17 * q[3]])
+                F := PresField(goal[1], goal[2], bumps, bio)
+            }
+            markX := S.x, markY := S.y, markT := A_TickCount
+            continue
+        }
+        want := PresDir(S, F, keys, aim)
+        if (want != keys)
+            NavKeys(want), keys := want
+        Sleep, 8
+    }
+    NavKeys("")
+    if (res = "ok") {
+        NavLog(logF, "the presents menu is open, " Round((A_TickCount - t0) / 1000, 1) " s")
+        if (firm && bio != "") {                     ; remember this bio's place for the next time
+            v := Round(goal[1], 2) "," Round(goal[2], 2)
+            IniWrite, %v%, %iniFile%, PresentSpots, %bio%
+        }
+    } else
+        try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_santa2.png", 0.5)
+    return res
+}
+
+; ---------- the menu ----------
+; is there a big red X with its middle here? (offsets from the middle / top of the screen at 1440p)
+PresRedX(ox, oy) {
+    global R
+    g := ShopGrab(A_ScreenWidth / 2 + (ox - 60) * R, (oy - 52) * R, 120 * R, 104 * R, buf)
+    if (!IsObject(g))
+        return ""
+    i := 0, n := 0, red := 0, white := 0, tot := g.w * g.h
+    while (i < tot) {
+        c := NumGet(buf, i * 4, "UInt"), cr := c >> 16 & 255, cg := c >> 8 & 255, cb := c & 255, n++, i += 7
+        if (cr > 185 && cg < 130 && cb < 130 && cr - cg > 90 && Abs(cg - cb) < 35)
+            red++
+        else if (cr > 235 && cg > 235 && cb > 235)
+            white++
+    }
+    return (red > 0.5 * n && white > 0.04 * n && white < 0.35 * n) ? [Round(A_ScreenWidth / 2 + ox * R), Round(oy * R)] : ""
+}
+
+; the presents menu: the place of its red X, or "" when it is not open
+PresMenu() {
+    return PresRedX(980, 116)
+}
+
+; what is the big green button here? "open" / "thanks" = exactly that word and nothing else on it,
+; "robux" = anything with a price on it, "?" = some other green button, "" = no green button
+PresButton(kind) {
+    global R
+    static W := {}, hs := 0
+    ox := (kind = "open") ? 657 : 0, oy := (kind = "open") ? 1211 : 1265, side := (kind = "open") ? 132 : 182
+    if (hs != A_ScreenHeight)
+        W := {}, hs := A_ScreenHeight
+    cx := A_ScreenWidth / 2 + ox * R, cy := oy * R
+    g := ShopGrab(cx - 250 * R, cy - 40 * R, 500 * R, 80 * R, buf)
+    if (!IsObject(g))
+        return ""
+    MouseGetPos, mx, my
+    green := 0, red := 0, black := 0, outer := 0, n := 0, y := 0
+    while (y < g.h) {
+        x := 0
+        while (x < g.w) {
+            c := NumGet(buf, (y * g.w + x) * 4, "UInt"), cr := c >> 16 & 255, cg := c >> 8 & 255, cb := c & 255
+            if (Abs(g.x + x - mx) > 46 * R || Abs(g.y + y - my) > 46 * R) {       ; (not where the mouse pointer is)
+                n++
+                if (cg > 145 && cg - cb > 60 && cg - cr > 18)
+                    green++
+                else if (Abs(g.x + x - cx) > side * R)
+                    outer++
+                if (cr > 170 && cg < 110)
+                    red++
+                if (cr < 25 && cg < 25 && cb < 25)
+                    black++
+            }
+            x += 2
+        }
+        y += 2
+    }
+    if (green < 0.5 * n)
+        return ""
+    if (red > 0.001 * n || black > 0.002 * n || outer > 0.004 * n)
+        return "robux"
+    img := NavGrab(cx - 200 * R, cy - 62 * R, 400 * R, 124 * R)
+    if (!IsObject(img))
+        return "?"
+    for _, z in [1, 0.95, 1.05, 0.9, 1.1, 1.15] {
+        if (!IsObject(W[kind z]))
+            W[kind z] := NavWord((kind = "open") ? 5 : 6, z)
+        if (NavWordMiss(img, W[kind z]) <= 6)
+            return kind
+    }
+    return "?"
+}
+
+; clicks "Open!" or "Thanks!" after three separate looks that it is really that button
+PresClick(kind) {
+    global R
+    Loop, 2
+    {
+        if (PresButton(kind) != kind)
+            return false
+        ShopWait(120)
+    }
+    x := Round(A_ScreenWidth / 2 + ((kind = "open") ? 657 : 0) * R + 200 * R), y := Round(((kind = "open") ? 1211 : 1265) * R)
+    EnsureRoblox()
+    MouseMove, % x, % y - 3, 2
+    ShopWait(100)
+    MouseMove, % x, % y, 2                             ; next to the word, so the pointer never hides anything on the button
+    ShopWait(120)
+    MouseGetPos, mx, my
+    if (PresButton(kind) != kind || Abs(mx - x) > 6 || Abs(my - y) > 6)
+        return false
+    KeySend("{LButton down}")
+    Sleep, 60
+    KeySend("{LButton up}")
+    ShopWait(150)
+    MouseMove, % A_ScreenWidth // 2, % A_ScreenHeight // 2, 2
+    return true
+}
+
+PresClickAt(p) {
+    EnsureRoblox()
+    MouseMove, % p[1], % p[2] - 3, 2
+    ShopWait(90)
+    MouseMove, % p[1], % p[2], 2
+    ShopWait(90)
+    KeySend("{LButton down}")
+    Sleep, 60
+    KeySend("{LButton up}")
+    MouseMove, % A_ScreenWidth // 2, % A_ScreenHeight // 2, 2
+}
+
+; in the open menu: Open! -> the present opens -> Thanks! -> everything closed again
+PresVisit(logF) {
+    ShopWait(700)                                      ; let the menu finish sliding in
+    t0 := A_TickCount, b := "", res := "", clicked := false
+    while (A_TickCount - t0 < 6000 && !clicked) {
+        b := PresButton("open")
+        if (b = "open")
+            clicked := PresClick("open")
+        else if (b = "robux" && A_TickCount - t0 > 1500)
+            break
+        else if (!IsObject(PresMenu()) && A_TickCount - t0 > 1500)
+            break
+        ShopWait(200)
+    }
+    if (clicked) {
+        NavLog(logF, "clicked Open!")
+        t0 := A_TickCount, thanks := false
+        while (A_TickCount - t0 < 20000 && !thanks) {
+            ShopWait(250)
+            if (PresButton("thanks") = "thanks") {
+                ShopWait(600)                          ; let the reward finish popping up
+                try PresReward(logF)
+                catch e
+                    NavLog(logF, "reading the reward failed: " (IsObject(e) ? e.Message " (line " e.Line ")" : e))
+                thanks := PresClick("thanks")
+            }
+        }
+        NavLog(logF, thanks ? "clicked Thanks!" : "the Thanks! button did not show up")
+        res := "ok"
+    } else {
+        NavLog(logF, (b = "robux") ? "the button costs Robux (Skip) - not clicked" : ("no Open! button (" (b = "" ? "nothing green" : b) ")"))
+        res := (b = "robux") ? "not ready" : "the Open! button did not show up"
+        if (b != "robux")
+            try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_santa2.png", 0.5)
+    }
+    PresClose(logF)
+    return res
+}
+
+; ---------- the reward: read it and send it to Discord ----------
+PresReward(logF) {
+    img := A_Temp "\bmr_present.png", k := A_ScreenHeight / 1440
+    try FileDelete, %img%
+    try CapturePng(A_ScreenWidth / 2 - 740 * k, 100 * k, 1480 * k, 1250 * k, img, Min(1, 860 / (1250 * k)))
+    try FileCopy, %img%, %A_ScriptDir%\debug_present.png, 1
+    P := PresRead()
+    NavLog(logF, "reward: " (P.name = "" ? "?" : P.name) (P.time != "" ? " " P.time : "") ", " (P.rarity = "" ? "?" : P.rarity) (P.chance != "" ? " " P.chance : "") ", present " (P.serial = "" ? "?" : "#" P.serial) "   [" P.raw "]")
+    HookPresent(P, img)
+    if (P.name != "")
+        JS("toast", "Santa's present: " JsonEsc_Name(P.name))
+}
+
+; {serial, rarity, chance, name, time}: what could not be read stays empty. Every line is read a few times and
+; the reading that comes up most often counts.
+PresRead() {
+    k := A_ScreenHeight / 1440, mid := A_ScreenWidth / 2
+    V := {serial: {}, rarity: {}, chance: {}, name: {}, time: {}}, raw := ""
+    for i, look in [[0.7, true], [0.5, false], [0.5, true], [1.0, false], [1.0, true], [0.35, false]] {
+        if (i > 3 && PresTop(V.serial) != "" && PresTop(V.rarity) != "" && PresTop(V.chance) != "" && PresTop(V.name) != "")
+            break
+        sc := Min(2, look[1] / k), pt := look[2] ? 2 : 1  ; white on black reads best
+        t := PresLine(OcrRegion(mid - 720 * k, 115 * k, 1440 * k, 130 * k, sc, look[2], words), words), raw .= (i > 1 ? " / " : "") t
+        if (RegExMatch(t, "#\s*([\dOolISB][\dOolISB,. ]*)", m)) {
+            n := PresSerial(m1)
+            if (n != "")
+                PresVote(V.serial, n, pt)
+        }
+        t := PresLine(OcrRegion(mid - 300 * k, 245 * k, 600 * k, 105 * k, sc, (i = 3) ? 2 : look[2], words), words), raw .= " | " t
+        if (RegExMatch(t, "([\dOolIS]+(?:[.,][\dOolIS]+)?)\s*%", m))
+            PresVote(V.chance, StrReplace(PresDigits(m1), ",", ".") "%", pt)
+        n := PresRarity(t)
+        if (n != "")
+            PresVote(V.rarity, n, pt)
+        t := PresLine(OcrRegion(mid - 700 * k, 950 * k, 1400 * k, 225 * k, sc, look[2] ? 2 : 0, words), words, "`n"), nm := "", tm := ""
+        raw .= " | " StrReplace(t, "`n", " _ ")
+        Loop, Parse, t, `n
+        {
+            q := Trim(RegExReplace(A_LoopField, "[^A-Za-z0-9 .,'&+%:()x-]"), " .,'-:")
+            if (RegExMatch(q, "i)^f[o0]r\s*([\dOolIS]+)\s*([a-z]+)", m))
+                tm := "for " PresDigits(m1) " " m2
+            else if (nm = "" && StrLen(RegExReplace(q, "[^A-Za-z]")) >= 2)
+                nm := RegExReplace(RegExReplace(RegExReplace(q, "^(\d+)[,.] ", "$1 "), "^[lI|](?=[.\d])", "1"), "(\d)[:,](?=\d+\s?x\b)", "$1.")
+        }
+        if (nm != "")
+            PresVote(V.name, nm, pt)
+        if (tm != "")
+            PresVote(V.time, tm, pt)
+    }
+    return {serial: PresTop(V.serial), rarity: PresTop(V.rarity), chance: PresTop(V.chance), name: PresTop(V.name), time: PresTop(V.time), raw: raw}
+}
+
+; the words put back in reading order; lines are kept apart with br
+PresLine(t, words, br := " ") {
+    rows := []
+    for _, wd in words {
+        cy := wd.y + wd.h / 2, hit := ""
+        for _, q in rows
+            if (Abs(q.cy - cy) < 0.5 * Max(q.h, wd.h))
+                hit := q
+        if (!IsObject(hit)) {
+            i := rows.Length() + 1, hit := {cy: cy, h: wd.h, w: {}}
+            while (i > 1 && rows[i - 1].cy > cy)
+                i--
+            rows.InsertAt(i, hit)
+        }
+        hit.w[Round(wd.x) * 100 + hit.w.Count()] := wd.t
+    }
+    out := ""
+    for i, q in rows {
+        out .= (i > 1) ? br : ""
+        j := 0
+        for _, wd in q.w
+            out .= (j++ ? " " : "") wd
+    }
+    return out
+}
+
+PresDigits(t) {
+    return StrReplace(StrReplace(RegExReplace(RegExReplace(t, "[Oo]", "0"), "[lI]", "1"), "S", "5"), "B", "8")
+}
+
+; "3,294!" is sometimes read as "3,2941": the commas tell where the number ends
+PresSerial(t) {
+    t := RegExReplace(PresDigits(t), "[ .]", ","), t := RegExReplace(t, ",+", ",")
+    if (InStr(t, ","))
+        return RegExMatch(t, "^([1-9]\d{0,2}(?:,\d{3})+)", m) ? m1 : ""
+    if (StrLen(t) = 4 && SubStr(t, 4) = "1")
+        t := SubStr(t, 1, 3)
+    return RegExMatch(t, "^[1-9]\d{0,2}$") ? t : ""
+}
+
+PresRarity(t) {
+    Loop, Parse, t, %A_Space%
+    {
+        u := Format("{:U}", RegExReplace(A_LoopField, "[^A-Za-z]"))
+        if (StrLen(u) >= 4)
+            for _, n in ["Common", "Uncommon", "Rare", "Epic", "Legendary", "Mythic", "Mythical", "Godly", "Secret", "Exotic", "Divine"]
+                if (Lev(u, Format("{:U}", n)) <= StrLen(n) // 5)
+                    return n
+    }
+    return ""
+}
+
+PresVote(o, v, pt) {
+    o[v] := (o.HasKey(v) ? o[v] : 0) + pt
+}
+
+PresTop(o) {
+    top := "", n := 0
+    for v, c in o
+        if (c > n || (c = n && StrLen(v) > StrLen(top)))
+            top := v, n := c
+    return top
+}
+
+HookPresent(P, img) {
+    static col := {Common: 10987431, Uncommon: 5763719, Rare: 4033535, Epic: 12603120, Legendary: 16751135, Mythic: 16723311, Mythical: 16723311, Godly: 16711935}
+    now := UnixNow(), pic := FileExist(img) ? true : false
+    unread := pic ? "See the picture" : "Could not be read"
+    rar := (P.rarity = "") ? "" : P.rarity (P.chance != "" ? " (" P.chance ")" : "")
+    desc := (P.name != "") ? "# " P.name (P.time != "" ? "`n" P.time : "") : "# NEW REWARD`nThe name could not be read" (pic ? ", see the picture." : ".")
+    f := HookField("\ud83d\udd22 Present", (P.serial != "") ? "#" P.serial : unread, true, true)
+    f .= "," HookField("\ud83c\udfb2 Rarity", (rar != "") ? rar : unread, true, true)
+    f .= "," HookField("\u23f0 Opened", "<t:" now ":T> (<t:" now ":R>)", true, true)
+    title := "\ud83c\udf81 Santa's Present" (P.serial != "" ? " #" P.serial : "") " Opened!"
+    json := HookPayload(title, desc, (P.rarity != "" && col.HasKey(P.rarity)) ? col[P.rarity] : 15022389, f, "", "", true, false, pic)
+    QueueHook(json, "Santa's present", false, pic ? img : "")
+}
+
+; closes whatever is still open: the reward (Thanks! or its X) and the menu (its X)
+PresClose(logF) {
+    t0 := A_TickCount, clear := 0
+    while (A_TickCount - t0 < 25000) {
+        h := HudScan()
+        if (h.ok) {
+            clear++
+            if (clear >= 2)
+                return true
+            ShopWait(250)
+            continue
+        }
+        clear := 0
+        if (PresButton("thanks") = "thanks")
+            PresClick("thanks")
+        else if (IsObject(p := PresMenu()))
+            PresClickAt(p)
+        else if (IsObject(p := PresRedX(1182, 108)))
+            PresClickAt(p)
+        ShopWait(700)
+    }
+    NavLog(logF, "the menu did not close")
+    return false
+}
+
+; used by every reset and while collecting
+PresCloseIfOpen(why) {
+    if (!IsObject(PresMenu()) && PresButton("thanks") != "thanks")
+        return false
+    logF := A_ScriptDir "\BMR_santa.txt"
+    NavLog(logF, A_Now "  a menu was open " why " - closing it")
+    PresClose(logF)
+    return true
+}
+
+; ---------- the test button ----------
+SantaTestLabel:
+    if (running || NavBusy)
+        return
+    NavBusy := true, stopRequested := false, restartReq := false, paused := false
+    ApplyCapture()
+    JS("setButtons", 1, 0)
+    navLogF := A_ScriptDir "\BMR_santatest.txt"
+    try FileDelete, %navLogF%
+    NavLog(navLogF, "BMR Santa test  " A_Now "  screen " A_ScreenWidth "x" A_ScreenHeight)
+    MoveOutOfTheWay()
+    WinActivate, ahk_exe RobloxPlayerBeta.exe
+    Sleep, 500
+    navRes := ""
+    try {
+        presSt := PresLook()
+        NavLog(navLogF, "present icon: " (presSt = "" ? "not found" : presSt))
+        ResetAndAim()
+        navRes := PresWalk(navLogF)
+        if (navRes = "ok")
+            navRes := PresVisit(navLogF)
+    } catch navErr
+        navRes := IsObject(navErr) ? "error: " navErr.Message " (line " navErr.Line ")" : navErr
+    NavKeys("")
+    ReleaseKeys()
+    NavLog(navLogF, "result: " navRes)
+    JS("toast", (navRes = "ok") ? "Santa test: present opened" : ((navRes = "not ready") ? "Santa test: found the pile, but no present is ready yet" : "Santa test: " navRes), (navRes = "ok" || navRes = "not ready") ? 0 : 1)
+    NavBusy := false
+    RefreshButtons()
+return
+
+UI_SantaTest() {
+    global running, NavBusy
+    if (running || NavBusy)
+        return "Stop the macro first"
+    SetTimer, SantaTestLabel, -10
+    return ""
 }

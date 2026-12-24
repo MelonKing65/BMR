@@ -1,6 +1,3 @@
-[README.md](https://github.com/user-attachments/files/36782787/README.md)
-# BMR
-A multi purpose macro for the newly released rendition of Block Mayhem on Roblox!
 <p align="center">
   <img src="bmr_icon.png" width="128" alt="BMR logo">
 </p>
@@ -22,11 +19,12 @@ A multi purpose macro for the newly released rendition of Block Mayhem on Roblox
 - **Collects blocks** on repeat, at a speed you choose.
 - **Discord alerts** for biome changes, rare blocks and rare crates, sent to your own webhook. You pick which ones ping you.
 - **Crate shop trips** at every restock (XX:X0). It walks to the shop, checks all six crates, buys the types you picked with gems and claims your workers.
+- **Santa's presents**: walks to Santa's pile and opens the free present whenever it is ready, then sends a picture of the reward to Discord with its number, rarity and name. It never spends Robux.
 - **Rejoins** your server if Roblox closes or disconnects.
 - **Clips rare finds** with Medal or OBS and puts the video in the Discord message.
 - **Stats** for runtime, cycles, rare blocks, crates bought and biomes found.
 
-You can switch collecting, crate trips and rejoining on or off separately.
+You can switch collecting, crate trips, Santa's presents and rejoining on or off separately.
 
 ## What you need
 
@@ -45,13 +43,17 @@ You can switch collecting, crate trips and rejoining on or off separately.
 
 ## First setup
 
+A tutorial opens the first time you start BMR and explains every tab. You can open it again with the **?** button at the top right. In short:
+
 1. **Setup:** choose your screen size and press **Apply**.
 2. **Webhook:** paste your Discord webhook and press **Send test message**.
-3. **Webhook:** fill in your Roblox display name, so BMR knows which finds are yours.
+3. **Webhook:** fill in your Roblox **display name** (not your @username), so BMR knows which finds are yours.
 4. **Alerts:** choose which biomes ping you.
 5. **Crates:** pick the crates to buy, if you want it to buy any.
 6. **Rejoin:** paste your server link, if you want it to rejoin.
 7. **Clips:** choose Medal or OBS and follow the steps shown there.
+
+**Make sure your mouse sensitivity is set to 1 in Roblox before you start collecting.**
 
 Your own private server works best.
 
