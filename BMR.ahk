@@ -12,7 +12,7 @@ CloseOtherCopies()
 ; BMR  -  Version 2.0.0
 
 ; ------------------------------ NOTES ------------------------------
-; Built for Windows Scaling 100% and Roblox Fullscreen (screen detection supports 1920x1080 and 2560x1440)
+; Built for Roblox Fullscreen; Windows display scaling and pointer speed are auto-detected and compensated
 ; Must have auto run enabled
 ; Keep these next to this script:
 ;   bmr_icon.png   - icon shown on the Discord embeds
@@ -40,11 +40,19 @@ global FirstRun := !FileExist(iniFile)               ; no settings yet: a new us
 global IconFile := A_ScriptDir "\bmr_icon.png"
 global BiomeIconDir := A_ScriptDir "\biome_icons"   ; big picture for biome messages (<biome>.png)
 ; Screen size (Setup tab). R scales every position from 2560x1440 to the chosen size.
+; Windows display scaling is detected automatically: DpiScale converts injected mouse movement
+; so Roblox turns by the calibrated number of degrees, and U scales Roblox's UI (which grows
+; with Windows scaling) while R still scales the 3D world / click pattern (which does not).
 global ScreenMode := "auto"
 global ScreenLabel := ""
 global CustomW := 0
 global CustomH := 0
 global R := 1.0
+global DpiScale := 1.0
+global U := 1.0
+global MouseScale := 1.0
+global DragStep := 8
+global MouseNote := ""
 global HudInfo := ""             ; what the last look at the bottom-right icons saw (for the test report)
 global Held := {}               ; keys the macro is holding down right now
 global CamTurn := 355           ; right-drag pixels for the 180 degree camera turn (depends on Roblox camera sensitivity)
@@ -419,7 +427,7 @@ CamTestLabel:
     Sleep, 500
     try ResetAndAim()
     ReleaseKeys()
-    JS("toast", "Camera test done")
+    JS("toast", "Camera test done (" MouseNote ")")
 return
 
 RareTestTick() {
@@ -530,6 +538,7 @@ StartMacro:
     DebugLog("crate shop: " ShopStatus())
     CycleStart := A_TickCount, OcrFails := 0, OcrReads := 0, ScanErrors := 0
     DebugLog("macro started  (rare block switches: ping " (Opt["pings_master"] && Opt["ping_rareblock"] ? "on" : "off") ", message " (Opt["msgs_master"] && Opt["msg_rareblock"] ? "on" : "off") ", name '" PlayerName "', Detect Minimum " DetectMin ")")
+    DebugLog("display: " ScreenLabel ", " MouseNote)
     DllCall("SetThreadExecutionState", "UInt", 0x80000003)     ; keep the PC and the screen awake while running
     if (CollectOn)
         WinActivate, ahk_exe RobloxPlayerBeta.exe
@@ -1463,9 +1472,10 @@ KeysHeld() {
     return false
 }
 
-; picks the template set and scale for the chosen screen size
+; picks the template set and scale for the chosen screen size, and detects Windows scaling
+; so the camera turn, the click pattern and Roblox's UI all line up without changing the 100% settings.
 ApplyScreen() {
-    global ScreenMode, CustomW, CustomH, R, ScreenLabel
+    global ScreenMode, CustomW, CustomH, R, ScreenLabel, DpiScale, U, MouseScale, DragStep, MouseNote
     mode := ScreenMode
     if (mode = "custom" && CustomH < 400)
         mode := "auto"
@@ -1477,6 +1487,35 @@ ApplyScreen() {
         R := CustomH / 1440, ScreenLabel := CustomW "x" CustomH
     else
         R := A_ScreenHeight / 1440, ScreenLabel := A_ScreenWidth "x" A_ScreenHeight
+    DpiScale := A_ScreenDPI / 96
+    if (DpiScale < 0.5 || DpiScale > 4)
+        DpiScale := 1.0
+    U := R * DpiScale                                   ; Roblox UI is scaled by Windows, the 3D view is not
+    ; Windows pointer speed multiplier (10 = 6/11 = 1.0x) and Enhance pointer precision
+    ms := 10, ep := 0
+    try RegRead, v, HKCU\Control Panel\Mouse, MouseSensitivity
+    if (v >= 1 && v <= 20)
+        ms := v + 0
+    try RegRead, v, HKCU\Control Panel\Mouse, MouseSpeed
+    ep := (v + 0 > 0) ? 1 : 0
+    if (ep)
+        mSpeed := ms / 10
+    else if (ms < 3)
+        mSpeed := ms / 32
+    else if (ms < 11)
+        mSpeed := (ms - 2) / 8
+    else
+        mSpeed := (ms - 6) / 4
+    if (mSpeed <= 0)
+        mSpeed := 1
+    MouseScale := DpiScale / mSpeed
+    if (MouseScale < 0.4 || MouseScale > 4)
+        MouseScale := DpiScale
+    DragStep := ep ? 4 : 8                              ; stay below the acceleration threshold when EPP is on
+    MouseNote := "Windows scaling " Round(DpiScale * 100) "%"
+        . (ms != 10 ? ", pointer speed " ms "/20" : "")
+        . (ep ? ", pointer precision ON (turn it off for exact camera turns)" : "")
+        . " - camera drag x" Format("{:.2f}", MouseScale) ", UI x" Format("{:.2f}", U / (R ? R : 1))
 }
 
 UI_SetScreen(mode, w, h) {
@@ -1508,7 +1547,7 @@ EnsureRoblox() {
 ; The macro clicks along the click pattern and turns the camera from the middle of the screen. If this
 ; window covers one of those spots it moves to a free corner, or minimises when the screen is too small.
 MoveOutOfTheWay() {
-    global hMain, R
+    global hMain, R, U
     WinGet, mm, MinMax, ahk_id %hMain%
     WinGetPos, gx, gy, gw, gh, ahk_id %hMain%
     if (gx = "" || mm = -1)
@@ -1522,8 +1561,8 @@ MoveOutOfTheWay() {
     if (x1 >= x0)
         busy.Push([x0 - 10, y0 - 10, x1 + 10, y1 + 10])
     ; the crate shop: its Buy / Claim button and the red X
-    busy.Push([A_ScreenWidth - 660 * R, A_ScreenHeight / 2 + 20 * R, A_ScreenWidth - 130 * R, A_ScreenHeight / 2 + 220 * R])
-    busy.Push([A_ScreenWidth - 160 * R, 60 * R, A_ScreenWidth, 220 * R])
+    busy.Push([A_ScreenWidth - 660 * U, A_ScreenHeight / 2 + 20 * U, A_ScreenWidth - 130 * U, A_ScreenHeight / 2 + 220 * U])
+    busy.Push([A_ScreenWidth - 160 * U, 60 * U, A_ScreenWidth, 220 * U])
     for i, s in [[gx, gy], [12, A_ScreenHeight - gh - 12], [A_ScreenWidth - gw - 12, A_ScreenHeight - gh - 12], [12, 12], [A_ScreenWidth - gw - 12, 12]] {
         free := (i = 1) || (s[1] >= 0 && s[2] >= 0)
         for _, b in busy
@@ -1740,10 +1779,10 @@ FixSpawned(t) {
 
 ; true while the black bars of the rare block cutscene are at the top and bottom of the screen
 CutsceneUp() {
-    global R
+    global U
     hdc := ScrDC()
     dark := true
-    for _, y in [Round(62 * R), A_ScreenHeight - Round(12 * R)] {
+    for _, y in [Round(62 * U), A_ScreenHeight - Round(12 * U)] {
         hdcM := DllCall("CreateCompatibleDC", "Ptr", hdc, "Ptr")
         VarSetCapacity(bi, 40, 0)
         NumPut(40, bi, 0, "UInt"), NumPut(A_ScreenWidth, bi, 4, "Int"), NumPut(-1, bi, 8, "Int"), NumPut(1, bi, 12, "UShort"), NumPut(32, bi, 14, "UShort")
@@ -2684,9 +2723,9 @@ HudScore(cells, name, limit) {
 
 ; copies the icon row into memory once
 HudGrab(wd := 1010) {
-    global R
+    global U
     S := {}
-    S.w := Round(wd * R), S.h := Round(150 * R)
+    S.w := Round(wd * U), S.h := Round(150 * U)
     S.w := (S.w > A_ScreenWidth) ? A_ScreenWidth : S.w
     hdcS := ScrDC()
     S.dc := DllCall("CreateCompatibleDC", "Ptr", hdcS, "Ptr")
@@ -2703,11 +2742,11 @@ HudGrab(wd := 1010) {
 
 ; 11 x 9 average colours (each from 3 x 3 pixels) of icon spot k, moved by dx, dy
 HudCells(S, k, dx, dy) {
-    global R
+    global U
     out := [], bits := S.bits, sw := S.w, sh := S.h
     if (!bits)
         return out
-    cx := sw - (68.5 + k * 109.45) * R
+    cx := sw - (68.5 + k * 109.45) * U
     Loop, 9
     {
         j := A_Index - 1
@@ -2717,12 +2756,12 @@ HudCells(S, k, dx, dy) {
             sr := 0, sg := 0, sb := 0, n := 0
             Loop, 3
             {
-                y := Floor(sh + (-145 + j * 10 + (A_Index - 0.5) * 10 / 3 + dy) * R)
+                y := Floor(sh + (-145 + j * 10 + (A_Index - 0.5) * 10 / 3 + dy) * U)
                 if (y < 0 || y >= sh)
                     continue
                 Loop, 3
                 {
-                    x := Floor(cx + (-55 + i * 10 + (A_Index - 0.5) * 10 / 3 + dx) * R)
+                    x := Floor(cx + (-55 + i * 10 + (A_Index - 0.5) * 10 / 3 + dx) * U)
                     if (x < 0 || x >= sw)
                         continue
                     c := NumGet(bits + (y * sw + x) * 4, "UInt")
@@ -2785,8 +2824,8 @@ ReadHud(withLuck := false) {
 
 ; the small text under icon spot k (clock, luck)
 HudText(k) {
-    global R
-    return OcrRegion(A_ScreenWidth - (68.5 + k * 109.45 + 54) * R, A_ScreenHeight - 58 * R, 108 * R, 36 * R, 3 / R)
+    global U
+    return OcrRegion(A_ScreenWidth - (68.5 + k * 109.45 + 54) * U, A_ScreenHeight - 58 * U, 108 * U, 36 * U, 3 / U)
 }
 
 TodText(hud) {
@@ -2802,16 +2841,17 @@ DebugLog(text) {
 ; ---------- "Test screen reading" button: writes BMR_test.txt and debug_hud.png ----------
 ; writes each step straight away, so the report shows how far it got even if something fails
 ScreenTest() {
-    global R, ScreenLabel, HudInfo, BName
+    global U, ScreenLabel, HudInfo, BName, DpiScale, MouseScale
     f := A_ScriptDir "\BMR_test.txt"
     if (FileExist(f))
         FileDelete, %f%
     TestLine(f, "BMR screen test  " A_Now)
     TestLine(f, "AHK " A_AhkVersion " (" (A_PtrSize * 8) "-bit)  screen " A_ScreenWidth "x" A_ScreenHeight "  DPI " A_ScreenDPI "  setting " ScreenLabel)
+    TestLine(f, "Auto-detected: " MouseNote)
     TestLine(f, "Roblox active: " (WinActive("ahk_exe RobloxPlayerBeta.exe") ? "yes" : "NO") "   icon list: " (IsObject(HudIcons()) ? "loaded" : "hud\icons.txt MISSING"))
     step := "screenshot"
     try {
-        x1 := A_ScreenWidth - Round(800 * R), y1 := A_ScreenHeight - Round(150 * R)
+        x1 := A_ScreenWidth - Round(800 * U), y1 := A_ScreenHeight - Round(150 * U)
         ok := CapturePng(x1, y1, A_ScreenWidth - x1, A_ScreenHeight - y1, A_ScriptDir "\debug_hud.png", 1)
         TestLine(f, "debug_hud.png saved: " (ok ? "yes" : "NO"))
         step := "bottom-right icons"
@@ -3569,7 +3609,7 @@ part =
 <div class="pn " style="left:338px;top:234px;width:326px;height:162px">
 <div class="row" style="height:26px;margin-bottom:6px"><span class="h" style="margin:0">Show BMR in screenshots</span><div class="sw" id="swcap" data-click="1" onclick="flipCap()"><span class="kn"></span></div></div>
 <div class="small" style="margin:0">Also in recordings and streams. It still hides while the macro or a test is running, so it never blocks detection.</div>
-<div class="small" style="margin-top:12px">Set Windows scaling to 100% and Roblox to fullscreen. Your own private server works best.</div>
+<div class="small" style="margin-top:12px">Windows display scaling is detected automatically. Play Roblox in fullscreen; your own private server works best.</div>
 </div>
 </div>
 <div class="page" id="p10">
@@ -4294,13 +4334,13 @@ part =
  {t: 9, r: [0, 0, 326, 240], P: 1, live: 1, h: 'Collection', b: tl(['Speed', '1 is normal speed and 2 is twice as fast. More than 10 can lag on slower PCs.']) + tl(['Camera turn and tilt', 'How far BMR turns the camera before collecting. Keep 355 and 250 unless the test ends up wrong.']) + tl(['Test camera', 'Shows where the camera ends up, without collecting.']), n: 'Make sure your mouse sensitivity is set to 1 before running the collection. In Roblox, press Esc and open Settings.'},
  {t: 9, r: [338, 0, 326, 222], P: 1, live: 1, h: 'Screen size', b: '<p>Pick the size of your screen. BMR shows the size it found under the buttons. If yours isn\'t listed, pick <b>Custom</b>, type it in and press <b>Apply</b>.</p><p>BMR can\'t find anything on screen if this is wrong.</p>'},
  {t: 9, r: [0, 252, 326, 144], P: 1, live: 1, h: 'Visual effects', b: '<p>How much this window moves and sparkles. Pick <b>Low</b> if your PC is slow. It doesn\'t change how BMR plays.</p>'},
- {t: 9, r: [338, 234, 326, 162], P: 1, live: 1, h: 'Screenshots and display', b: '<p>BMR is normally invisible in screenshots and recordings. Turn this on to show it.</p>', n: 'Set Windows scaling to 100% (Windows Settings, System, Display) and play Roblox in fullscreen.'},
+ {t: 9, r: [338, 234, 326, 162], P: 1, live: 1, h: 'Screenshots and display', b: '<p>BMR is normally invisible in screenshots and recordings. Turn this on to show it.</p>', n: 'Windows display scaling is detected automatically. Play Roblox in fullscreen.'},
  {t: 10, r: [0, 240, 664, 156], P: 1, live: 1, h: 'Credits', w: 480, b: '<p>The people behind BMR. Found a bug or need help? Copy Melon\'s Discord name here and send a message.</p>'},
 )
     h .= part "`n"
 part =
 (LTrim Join`n %
- {t: 1, h: 'You\'re ready', w: 520, logo: 1, b: '<p>Before your first run, check these:</p>' + tol(['Mouse sensitivity is set to 1 in Roblox.', 'Roblox is in fullscreen, and Windows scaling is 100%.', 'Your screen size is right in the <b>Setup</b> tab.', 'Your webhook and <b>display name</b> are in the <b>Webhook</b> tab.', 'The alerts you want are on in the <b>Alerts</b> tab.']) + '<p>Then open Roblox, join the game and press <span class="k">F1</span>. Good luck!</p>'}
+ {t: 1, h: 'You\'re ready', w: 520, logo: 1, b: '<p>Before your first run, check these:</p>' + tol(['Mouse sensitivity is set to 1 in Roblox.', 'Roblox is in fullscreen (Windows scaling is auto-detected).', 'Your screen size is right in the <b>Setup</b> tab.', 'Your webhook and <b>display name</b> are in the <b>Webhook</b> tab.', 'The alerts you want are on in the <b>Alerts</b> tab.']) + '<p>Then open Roblox, join the game and press <span class="k">F1</span>. Good luck!</p>'}
 ];
 var PIC = {
  msg: '<rect width="190" height="210" fill="#1e2030"/><text x="14" y="26" fill="#c9d0ff" font-size="13" font-weight="700"># general</text><path d="M0 38h190" stroke="#2f3350"/><circle cx="28" cy="66" r="13" fill="#7f8dff"/><path d="M28 58l7 4v8l-7 4-7-4v-8z" fill="#fff"/><text x="49" y="63" fill="#fff" font-size="12" font-weight="700">BMR</text><rect x="49" y="71" width="126" height="118" rx="3" fill="#2a2d45"/><rect x="49" y="71" width="4" height="118" fill="#ffd700"/><text x="62" y="91" fill="#fff" font-size="12" font-weight="700">Rare block found!</text><rect x="62" y="102" width="92" height="7" rx="3" fill="#4a4f75"/><rect x="62" y="116" width="70" height="7" rx="3" fill="#4a4f75"/><rect x="62" y="134" width="40" height="7" rx="3" fill="#4a4f75"/><rect x="110" y="134" width="40" height="7" rx="3" fill="#4a4f75"/><rect x="62" y="152" width="100" height="26" rx="3" fill="#3a3e60"/>',
@@ -4457,15 +4497,19 @@ ResetAndAim() {
     Wait(300)
 }
 
-; holds the right mouse button and moves the mouse by dx, dy in small steps (rotates the Roblox camera)
+; holds the right mouse button and moves the mouse by dx, dy in small steps (rotates the Roblox camera).
+; Roblox reads Windows-scaled pointer deltas, so at 125% scaling a 355 px drag would only turn 142 degrees
+; instead of 180 and the click pattern would miss the blocks. MouseScale restores the calibrated angle.
 CameraDrag(dx, dy) {
+    global MouseScale, DragStep
     if (!dx && !dy)
         return
+    dx := Round(dx * MouseScale), dy := Round(dy * MouseScale)
     MouseMove, % A_ScreenWidth // 2, % A_ScreenHeight // 2, 0
     try {
         KeySend("{RButton down}")
         Sleep, 120
-        steps := Ceil(Max(Abs(dx), Abs(dy)) / 8)
+        steps := Ceil(Max(Abs(dx), Abs(dy)) / DragStep)
         mx0 := 0, my0 := 0
         Loop, %steps%
         {
@@ -5060,10 +5104,11 @@ NavKeys(want) {
 ; Reads the word next to the E: "view" (the crate shop), "talk" (the NPC next to it) or "" (no bubble).
 ; E is only ever pressed when this says "view".
 NavPrompt() {
+    global U
     static W := {}, last := 1, hs := 0, turn := 0
     if (hs != A_ScreenHeight)
         W := {}, hs := A_ScreenHeight
-    q := A_ScreenHeight / 1440
+    q := U
     img := NavGrab(A_ScreenWidth / 2 - 340 * q, A_ScreenHeight / 2 - 260 * q, 680 * q, 420 * q)
     if (!IsObject(img))
         return ""
@@ -5100,6 +5145,7 @@ NavWordMiss(img, W) {
 
 ; check points of the word (x, y from its middle at 1440p, 1 = white / 0 = dark), scaled to this screen
 NavWord(which, z) {
+    global U
     if (which = 3) {                                ; PRESENTS
         s := "56,6,1 -73,24,0 -124,-14,1 134,-24,0 -38,13,1 37,27,0 124,8,1 -134,-24,0 7,-14,1 -17,-24,0 -78,-14,1 72,-24,0 91,-14,1 103,27,0 24,13,1 -125,27,0 -23,-13,1 -21,27,0 -91,1"
         s .= "3,1 -84,-24,0 -9,12,1 28,-22,0 83,13,1 70,12,0 -122,13,1 134,11,0 -50,-14,1 -51,-23,0 38,-14,1 -100,7,0 115,-14,1 103,-21,0 -103,-6,1 8,22,0 -57,5,1 -47,22,0 59,-14,1 -13"
@@ -5147,7 +5193,7 @@ NavWord(which, z) {
         s .= "0 37,-3,1 15,25,0 -7,10,1 58,-4,0 9,-3,1 65,20,0 -45,9,1 25,-13,0 35,10,1 -62,21,0 -41,-13,1 41,27,0 -20,-13,1 30,22,0 -23,-5,1 -1,-20,0 46,-2,1 19,-6,0 39,2,1 -58,26,0 -"
         s .= "28,10,1 48,27,0 -48,-11,1 22,-20,0 35,-11,1 65,-14,0 -48,2,1 -37,22,0 6,-14,1 60,24,0 -18,-10,1 -46,27,0 6,-10,1 -40,27,0 -45,-9,1 27,27,0 38,-9,1 62,7,0"
     }
-    q := A_ScreenHeight / 1440 * z, o := {}, i := 0
+    q := U * z, o := {}, i := 0
     VarSetCapacity(b, 720, 0)
     for _, e in StrSplit(s, " ") {
         c := StrSplit(e, ",")
@@ -5667,11 +5713,11 @@ ShopGrab(x, y, w, h, ByRef buf) {
 ; the menu is open when the red X (top right) and the white page arrows (bottom) are there.
 ; Returns the middle of the X, or "" when the menu is closed.
 ShopFindX() {
-    global R
+    global U
     ; page arrows: something white in a small box on at least one side
     arrows := false
     for _, sx in [-168, 168] {
-        g := ShopGrab(A_ScreenWidth / 2 + (sx - 14) * R, A_ScreenHeight - 119 * R, 28 * R, 28 * R, buf)
+        g := ShopGrab(A_ScreenWidth / 2 + (sx - 14) * U, A_ScreenHeight - 119 * U, 28 * U, 28 * U, buf)
         if (!IsObject(g))
             continue
         white := 0, i := 0, n := g.w * g.h
@@ -5686,10 +5732,10 @@ ShopFindX() {
     }
     if (!arrows)
         return ""
-    g := ShopGrab(A_ScreenWidth - 270 * R, 0, 270 * R, 300 * R, buf)
+    g := ShopGrab(A_ScreenWidth - 270 * U, 0, 270 * U, 300 * U, buf)
     if (!IsObject(g))
         return ""
-    st := Max(2, Round(5 * R)), x0 := 9999, x1 := -1, y0 := 9999, y1 := -1, cnt := 0, rowN := {}, colN := {}
+    st := Max(2, Round(5 * U)), x0 := 9999, x1 := -1, y0 := 9999, y1 := -1, cnt := 0, rowN := {}, colN := {}
     y := 0
     while (y < g.h) {
         x := 0
@@ -5702,7 +5748,7 @@ ShopFindX() {
         y += st
     }
     ; only rows and columns with a good amount of red belong to the button (ignores red scenery specks)
-    need := 40 * R / st
+    need := 40 * U / st
     for k, v in rowN
         if (v >= need)
             y0 := Min(y0, k), y1 := Max(y1, k)
@@ -5710,19 +5756,19 @@ ShopFindX() {
         if (v >= need)
             x0 := Min(x0, k), x1 := Max(x1, k)
     bw := x1 - x0, bh := y1 - y0
-    if (bw < 95 * R || bw > 165 * R || bh < 85 * R || bh > 165 * R)
+    if (bw < 95 * U || bw > 165 * U || bh < 85 * U || bh > 165 * U)
         return ""
     return [g.x + Round((x0 + x1) / 2), g.y + Round((y0 + y1) / 2)]
 }
 
 ; the wide green button in the right panel: {x, y, gem} or "". gem = the blue gem is drawn inside it (a price in gems)
 ShopButton() {
-    global R
-    gx := A_ScreenWidth - 640 * R, gy := A_ScreenHeight / 2 - 60 * R
-    g := ShopGrab(gx, gy, 500 * R, 460 * R, buf)
+    global U
+    gx := A_ScreenWidth - 640 * U, gy := A_ScreenHeight / 2 - 60 * U
+    g := ShopGrab(gx, gy, 500 * U, 460 * U, buf)
     if (!IsObject(g))
         return ""
-    cols := [Round(30 * R), Round(60 * R), Round(435 * R), Round(465 * R)]    ; left and right end of the button
+    cols := [Round(30 * U), Round(60 * U), Round(435 * U), Round(465 * U)]    ; left and right end of the button
     run0 := -1, by0 := -1, by1 := -1, y := 0
     while (y <= g.h) {
         all := (y < g.h)
@@ -5744,13 +5790,13 @@ ShopButton() {
         y++
     }
     bh := by1 - by0
-    if (by0 < 0 || bh < 50 * R || bh > 120 * R)
+    if (by0 < 0 || bh < 50 * U || bh > 120 * U)
         return ""
     ; gem blue in the middle of the button
-    gem := 0, y := by0, st := Max(1, Round(2 * R))
+    gem := 0, y := by0, st := Max(1, Round(2 * U))
     while (y < by1) {
-        x := Round(150 * R)
-        while (x < 370 * R) {
+        x := Round(150 * U)
+        while (x < 370 * U) {
             c := NumGet(buf, (y * g.w + x) * 4, "UInt")
             if ((c & 255) > 150 && (c & 255) - (c >> 16 & 255) > 80)
                 gem++
@@ -5758,19 +5804,19 @@ ShopButton() {
         }
         y += st
     }
-    return {x: Round(A_ScreenWidth - 392 * R), y: g.y + by0 + bh // 2, gem: (gem * st * st > 450 * R * R)}
+    return {x: Round(A_ScreenWidth - 392 * U), y: g.y + by0 + bh // 2, gem: (gem * st * st > 450 * U * U)}
 }
 
 ; a grey Buy button: the blue gem of the price is there, but nothing green or bright around it
 ShopGreyBuy() {
-    global R
-    g := ShopGrab(A_ScreenWidth - 610 * R, A_ScreenHeight / 2 + 50 * R, 440 * R, 170 * R, buf)
+    global U
+    g := ShopGrab(A_ScreenWidth - 610 * U, A_ScreenHeight / 2 + 50 * U, 440 * U, 170 * U, buf)
     if (!IsObject(g))
         return false
-    gem := 0, st := Max(1, Round(2 * R)), y := 0
+    gem := 0, st := Max(1, Round(2 * U)), y := 0
     while (y < g.h) {
-        x := Round(120 * R)
-        while (x < 330 * R) {
+        x := Round(120 * U)
+        while (x < 330 * U) {
             c := NumGet(buf, (y * g.w + x) * 4, "UInt")
             if ((c & 255) > 150 && (c & 255) - (c >> 16 & 255) > 80)
                 gem++
@@ -5778,7 +5824,7 @@ ShopGreyBuy() {
         }
         y += st
     }
-    return gem * st * st > 450 * R * R
+    return gem * st * st > 450 * U * U
 }
 
 ; average colour angle of the title letters (0 = red, 90 = green, 220 = blue, 300 = pink), -1 = unclear
@@ -5849,16 +5895,16 @@ ShopTitle(words, ByRef hue, ByRef raw) {
 
 ; the "3/6" at the bottom: page number or ""
 ShopPage() {
-    global R
-    x := A_ScreenWidth / 2 - 95 * R, y := A_ScreenHeight - 145 * R, w := 190 * R, h := 80 * R
+    global U
+    x := A_ScreenWidth / 2 - 95 * U, y := A_ScreenHeight - 145 * U, w := 190 * U, h := 80 * U
     f := A_Temp "\bmr_page.png"
-    if (CapturePng(Round(x), Round(y), Round(w), Round(h), f, 1.0 / R, true)) {
+    if (CapturePng(Round(x), Round(y), Round(w), Round(h), f, 1.0 / U, true)) {
         GlyphRarity(f, shapes)                         ; own digit reader first: it is quick and good with short numbers
         if (RegExMatch(shapes, "^\D*([1-6])/6\D*$", m))
             return m1 + 0
     }
     for _, contrast in [false, true] {
-        t := OcrRegion(x, y, w, h, 1.0 / R, contrast)
+        t := OcrRegion(x, y, w, h, 1.0 / U, contrast)
         if (RegExMatch(RegExReplace(t, "\s"), "([1-6])[/|\\Il]6", m))
             return m1 + 0
     }
@@ -5868,14 +5914,14 @@ ShopPage() {
 ; everything about the crate on screen:
 ; {open, x: [x, y], page, name, state: buy / claim / none, btn, why}
 ShopRead() {
-    global R
+    global U
     s := {open: false, x: "", page: "", name: "", state: "none", btn: "", why: "", hue: -1}
     s.x := ShopFindX()
     if (!IsObject(s.x))
         return s
     s.open := true, s.page := ShopPage()
     for _, contrast in [false, true] {
-        t := OcrRegion(A_ScreenWidth - 690 * R, A_ScreenHeight / 2 - 345 * R, 605 * R, 750 * R, 0.7 / R, contrast, words)
+        t := OcrRegion(A_ScreenWidth - 690 * U, A_ScreenHeight / 2 - 345 * U, 605 * U, 750 * U, 0.7 / U, contrast, words)
         s.name := ShopTitle(words, hue, raw), s.hue := hue, s.raw := raw
         if (s.name != "")
             break
@@ -5903,7 +5949,7 @@ ShopSay(s) {
 ; ---------- USING THE SHOP ----------
 ; clicks the wide green button after a last look that it is still the same button in the same place
 ShopClick(btn) {
-    global R
+    global U
     EnsureRoblox()
     MouseMove, % btn.x, % btn.y - 3, 2
     ShopWait(120)
@@ -5911,7 +5957,7 @@ ShopClick(btn) {
     ShopWait(120)
     b := ShopButton()
     MouseGetPos, mx, my
-    if (!IsObject(b) || b.gem != btn.gem || Abs(b.y - btn.y) > 12 * R || Abs(mx - btn.x) > 6 || Abs(my - btn.y) > 6)
+    if (!IsObject(b) || b.gem != btn.gem || Abs(b.y - btn.y) > 12 * U || Abs(mx - btn.x) > 6 || Abs(my - btn.y) > 6)
         return false
     KeySend("{LButton down}")
     Sleep, 60
@@ -6306,9 +6352,9 @@ ShopClaim(s, logF) {
 ; "Zombie" with "Rare  1 in 6" below it, near the bottom of the screen. What one look misses, another may
 ; catch, so name, rarity and chance are collected over several looks (bag).
 WorkerRead(bag) {
-    global R
+    global U
     for _, look in [[0.6, false], [1.0, false], [0.6, true]] {
-        t := OcrRegion(A_ScreenWidth / 2 - 520 * R, A_ScreenHeight - 300 * R, 1040 * R, 225 * R, look[1] / R, look[2], words)
+        t := OcrRegion(A_ScreenWidth / 2 - 520 * U, A_ScreenHeight - 300 * U, 1040 * U, 225 * U, look[1] / U, look[2], words)
         if (RegExReplace(t, "\s") != "")
             bag.raw := SubStr(RegExReplace(t, "\s+", " "), 1, 120)
         q := ParseWorker(words)
@@ -6381,12 +6427,12 @@ ParseWorker(words) {
 
 ; the rarity word was not read: its colour says it too (it stands left of "1 in 6")
 WorkerHue(row) {
-    global R
+    global U
     for _, wd in row.w {
         x := wd.x
         break
     }
-    h := ShopHue(x - 190 * R, row.cy - 20 * R, 170 * R, 40 * R)
+    h := ShopHue(x - 190 * U, row.cy - 20 * U, 170 * U, 40 * U)
     if (h < 0)
         return ""
     return (h >= 195 && h <= 235) ? "Rare" : ((h >= 285 && h <= 325) ? "Epic" : ((h >= 30 && h <= 58) ? "Legendary" : ((h >= 345 || h <= 12) ? "Mythic" : "")))
@@ -7643,7 +7689,7 @@ PresDue() {
 ; ---------- the icon ----------
 ; looks through the whole icon row, because other icons push the present along: "ready", "timer" or "" (no present icon)
 PresLook() {
-    global R
+    global U
     static icon := "26:7b6f47 27:968648 28:7d565f 29:71515a 30:a99749 31:605745 36:453448 37:e8a333 38:fcc438 39:fdba32 40:fdbf34 41:fbbc35 42:d49739 46:6d4b5a 47:fba176 48:fab538 49:faaa2c 50:f57529 51:f67c29 52:f89b24 53:fbab2f 54:f27261 55:4c2b44 57:7e525e 58:fdc374 59:fdd746 60:fd8d59 61:fe8374 62:f96f69 63:f4653d 64:fdbf25 65:f17343 66:5b2d48 69:ee9d5c 70:fddb51 71:fd8864 72:fc8174 73:ea3a4f 74:ed4d3d 75:fdc026 76:ba462b 80:e99963 81:fde359 82:fa6449 83:f96460 84:da203c 85:df362b 86:fcbb1f 87:b23e30 91:e38053 92:fdd13e 93:f86b4f 94:f5575a 95:d1223c 96:df4132 97:fbae0e 98:a83332"
     T := HudIcons()
     if (!IsObject(T))
@@ -7660,8 +7706,8 @@ PresLook() {
     Loop, 15
     {
         k := 15 - A_Index                              ; usually the leftmost one
-        cx := sw - (68.5 + k * 109.45) * R
-        if (cx < 50 * R)
+        cx := sw - (68.5 + k * 109.45) * U
+        if (cx < 50 * U)
             continue
         hit := false
         for _, sft in [[0, 0], [0, -4], [0, 4], [-4, 0], [4, 0]] {
@@ -7676,10 +7722,10 @@ PresLook() {
         if (!hit)
             continue
         ; the text under it: green letters = "Ready!", white digits = the countdown
-        green := 0, white := 0, y := Round(sh - 60 * R)
-        while (y < sh - 20 * R) {
-            x := Round(cx - 54 * R)
-            while (x < cx + 54 * R) {
+        green := 0, white := 0, y := Round(sh - 60 * U)
+        while (y < sh - 20 * U) {
+            x := Round(cx - 54 * U)
+            while (x < cx + 54 * U) {
                 c := NumGet(S.bits + (y * sw + x) * 4, "UInt"), cr := c >> 16 & 255, cg := c >> 8 & 255, cb := c & 255
                 if (cg > 190 && cg - cb > 70 && cg - cr > 25)
                     green++
@@ -7689,7 +7735,7 @@ PresLook() {
             }
             y++
         }
-        res := (green > 500 * R * R && white < 200 * R * R) ? "ready" : ((white > 300 * R * R) ? "timer" : "")
+        res := (green > 500 * U * U && white < 200 * U * U) ? "ready" : ((white > 300 * U * U) ? "timer" : "")
         break
     }
     DllCall("SelectObject", "Ptr", S.dc, "Ptr", S.obm), DllCall("DeleteObject", "Ptr", S.bm), DllCall("DeleteDC", "Ptr", S.dc)
@@ -8066,10 +8112,11 @@ PresDir(S, F, now, goal) {
 
 ; the word in the "E ..." bubble: "presents", "view", "talk", "unlock" or ""
 PresBubble() {
+    global U
     static W := {}, last := 1, hs := 0, turn := 0, names := ["view", "talk", "presents", "unlock"]
     if (hs != A_ScreenHeight)
         W := {}, hs := A_ScreenHeight
-    q := A_ScreenHeight / 1440
+    q := U
     img := NavGrab(A_ScreenWidth / 2 - 340 * q, A_ScreenHeight / 2 - 260 * q, 680 * q, 420 * q)
     if (!IsObject(img))
         return ""
@@ -8300,8 +8347,8 @@ PresWalk(logF) {
 ; ---------- the menu ----------
 ; is there a big red X with its middle here? (offsets from the middle / top of the screen at 1440p)
 PresRedX(ox, oy) {
-    global R
-    g := ShopGrab(A_ScreenWidth / 2 + (ox - 60) * R, (oy - 52) * R, 120 * R, 104 * R, buf)
+    global U
+    g := ShopGrab(A_ScreenWidth / 2 + (ox - 60) * U, (oy - 52) * U, 120 * U, 104 * U, buf)
     if (!IsObject(g))
         return ""
     i := 0, n := 0, red := 0, white := 0, tot := g.w * g.h
@@ -8312,7 +8359,7 @@ PresRedX(ox, oy) {
         else if (cr > 235 && cg > 235 && cb > 235)
             white++
     }
-    return (red > 0.5 * n && white > 0.04 * n && white < 0.35 * n) ? [Round(A_ScreenWidth / 2 + ox * R), Round(oy * R)] : ""
+    return (red > 0.5 * n && white > 0.04 * n && white < 0.35 * n) ? [Round(A_ScreenWidth / 2 + ox * U), Round(oy * U)] : ""
 }
 
 ; the presents menu: the place of its red X, or "" when it is not open
@@ -8323,13 +8370,13 @@ PresMenu() {
 ; what is the big green button here? "open" / "thanks" = exactly that word and nothing else on it,
 ; "robux" = anything with a price on it, "?" = some other green button, "" = no green button
 PresButton(kind) {
-    global R
+    global U
     static W := {}, hs := 0
     ox := (kind = "open") ? 657 : 0, oy := (kind = "open") ? 1211 : 1265, side := (kind = "open") ? 132 : 182
     if (hs != A_ScreenHeight)
         W := {}, hs := A_ScreenHeight
-    cx := A_ScreenWidth / 2 + ox * R, cy := oy * R
-    g := ShopGrab(cx - 250 * R, cy - 40 * R, 500 * R, 80 * R, buf)
+    cx := A_ScreenWidth / 2 + ox * U, cy := oy * U
+    g := ShopGrab(cx - 250 * U, cy - 40 * U, 500 * U, 80 * U, buf)
     if (!IsObject(g))
         return ""
     MouseGetPos, mx, my
@@ -8338,11 +8385,11 @@ PresButton(kind) {
         x := 0
         while (x < g.w) {
             c := NumGet(buf, (y * g.w + x) * 4, "UInt"), cr := c >> 16 & 255, cg := c >> 8 & 255, cb := c & 255
-            if (Abs(g.x + x - mx) > 46 * R || Abs(g.y + y - my) > 46 * R) {       ; (not where the mouse pointer is)
+            if (Abs(g.x + x - mx) > 46 * U || Abs(g.y + y - my) > 46 * U) {       ; (not where the mouse pointer is)
                 n++
                 if (cg > 145 && cg - cb > 60 && cg - cr > 18)
                     green++
-                else if (Abs(g.x + x - cx) > side * R)
+                else if (Abs(g.x + x - cx) > side * U)
                     outer++
                 if (cr > 170 && cg < 110)
                     red++
@@ -8357,7 +8404,7 @@ PresButton(kind) {
         return ""
     if (red > 0.001 * n || black > 0.002 * n || outer > 0.004 * n)
         return "robux"
-    img := NavGrab(cx - 200 * R, cy - 62 * R, 400 * R, 124 * R)
+    img := NavGrab(cx - 200 * U, cy - 62 * U, 400 * U, 124 * U)
     if (!IsObject(img))
         return "?"
     for _, z in [1, 0.95, 1.05, 0.9, 1.1, 1.15] {
@@ -8371,14 +8418,14 @@ PresButton(kind) {
 
 ; clicks "Open!" or "Thanks!" after three separate looks that it is really that button
 PresClick(kind) {
-    global R
+    global U
     Loop, 2
     {
         if (PresButton(kind) != kind)
             return false
         ShopWait(120)
     }
-    x := Round(A_ScreenWidth / 2 + ((kind = "open") ? 657 : 0) * R + 200 * R), y := Round(((kind = "open") ? 1211 : 1265) * R)
+    x := Round(A_ScreenWidth / 2 + ((kind = "open") ? 657 : 0) * U + 200 * U), y := Round(((kind = "open") ? 1211 : 1265) * U)
     EnsureRoblox()
     MouseMove, % x, % y - 3, 2
     ShopWait(100)
