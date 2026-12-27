@@ -9,7 +9,8 @@ CoordMode, Pixel, Screen
 ; so two copies never answer the same hotkeys or send the same webhook message twice
 CloseOtherCopies()
 
-; BMR  -  Version 2.0.0
+; BMR  -  Version 2.3.2
+global BmrVer := "2.3.2"             ; shown under every Discord message and in BMR.log
 
 ; ------------------------------ NOTES ------------------------------
 ; Built for Windows Scaling 100% and Roblox Fullscreen (screen detection supports 1920x1080 and 2560x1440)
@@ -49,6 +50,7 @@ global HudInfo := ""             ; what the last look at the bottom-right icons 
 global Held := {}               ; keys the macro is holding down right now
 global CamTurn := 355           ; right-drag pixels for the 180 degree camera turn (depends on Roblox camera sensitivity)
 global PlaySpeed := 1          ; how fast the click pattern is played (1 = as recorded)
+global TurnFix := 0             ; what the camera check adds to CamTurn (AimCheck)
 global CamTilt := 250           ; right-drag pixels to tilt the camera down (Roblox stops at about 80 degrees)
 global PatternFile := A_ScriptDir "\ClickPattern.rec"   ; TinyTask recording that is played while collecting
 global CollectMin := 5          ; minutes to collect before resetting and walking back (0 = until the biome changes)
@@ -554,7 +556,7 @@ StartMacro:
     ShopNextAt := ShopNextRestock(), ShopTries := 0      ; the first trip is at the next restock, not at Start
     DebugLog("crate shop: " ShopStatus())
     CycleStart := A_TickCount, OcrFails := 0, OcrReads := 0, ScanErrors := 0
-    DebugLog("macro started  (rare block switches: ping " (Opt["pings_master"] && Opt["ping_rareblock"] ? "on" : "off") ", message " (Opt["msgs_master"] && Opt["msg_rareblock"] ? "on" : "off") ", name '" PlayerName "', Detect Minimum " DetectMin ")")
+    DebugLog("macro started, BMR " BmrVer ", " A_ScreenWidth "x" A_ScreenHeight ", camera " CamTurn " / " CamTilt "  (rare block switches: ping " (Opt["pings_master"] && Opt["ping_rareblock"] ? "on" : "off") ", message " (Opt["msgs_master"] && Opt["msg_rareblock"] ? "on" : "off") ", name '" PlayerName "', Detect Minimum " DetectMin ")")
     DllCall("SetThreadExecutionState", "UInt", 0x80000003)     ; keep the PC and the screen awake while running
     SetTimer, MsTickLabel, 10
     if (NowMode != "watch")
@@ -1097,7 +1099,7 @@ HookPayload(title, desc, color, fields, mention := "", pingText := "", thumb := 
         e .= ",""thumbnail"":{""url"":""attachment://bmr.png""}"
     if (bigImg)                                      ; a claimed worker: the screenshot, large
         e .= ",""image"":{""url"":""attachment://biome.png""}"
-    e .= ",""footer"":{""text"":""BMR v2.0 \u2022 by melonking665 \u2022 github.com/MelonKing65/BMR""" (icon ? ",""icon_url"":""attachment://bmr.png""" : "") "}"
+    e .= ",""footer"":{""text"":""BMR v" BmrVer " \u2022 by melonking665 \u2022 github.com/MelonKing65/BMR""" (icon ? ",""icon_url"":""attachment://bmr.png""" : "") "}"
     e .= ",""timestamp"":""" UtcIso() """}"
     p := "{""username"":""BMR"""
     if (mention != "")
@@ -1738,7 +1740,7 @@ RareStep(ByRef pend, logFile := "") {
             mine := NameMatch(who, PlayerName)
             if (mine) {
                 ; 1) a listed block: the rarity comes from the list, never from the screen
-                lk := BlockLookup(block)
+                raw := block, lk := RareLookup(raw)
                 if (IsObject(lk) && !lk.exact) {
                     ; a near-match is double-checked: if the digits on screen clearly say something
                     ; else, it is probably an unlisted block with a similar name
@@ -1747,6 +1749,7 @@ RareStep(ByRef pend, logFile := "") {
                         if (logFile != "")
                             FileAppend, % "    name looks like " lk.name " but the screen says " chk ", so it is not used`r`n", %logFile%
                         lk := ""
+                        lk := BlockByRarity(raw, StrReplace(SubStr(chk, 3), ","))
                     }
                 }
                 if (IsObject(lk)) {
@@ -1756,6 +1759,10 @@ RareStep(ByRef pend, logFile := "") {
                     br := RareBracket(wl, logFile)
                     if (br = "" && complete)
                         br := rarity
+                    ; 3) a garbled name, but only one block with a name like that has this number
+                    lk := (br != "") ? BlockByRarity(raw, StrReplace(SubStr(br, 3), ",")) : ""
+                    if (IsObject(lk))
+                        known := true, block := lk.name, br := lk.rarity
                 }
             }
             if (logFile != "")
@@ -1785,7 +1792,8 @@ RareStep(ByRef pend, logFile := "") {
             pend := ""
             return {block: block, rarity: br}
         }
-        if (RareVote(pend, block, br, known) >= 2)
+        ; a name that is not on the list has to be read the same way twice too; otherwise keep looking (5 seconds)
+        if (RareVote(pend, block, br, known) >= 2 && (known || pend.blocks[block] >= 2))
             return RareDecide(pend)
     } else if (ok && !pend.mine) {
         pend := ""          ; it was someone else's find
@@ -1887,6 +1895,10 @@ RareDecide(ByRef pend) {
             rr := k, rn := c
     if (bb = "")
         return ""
+    if (rr != "")
+        for k in p.blocks
+            if (IsObject(lk := BlockByRarity(k, StrReplace(SubStr(rr, 3), ","))))
+                return {block: lk.name, rarity: lk.rarity}
     return {block: bb, rarity: (rr != "") ? rr : "Unknown rarity"}
 }
 
@@ -2495,6 +2507,9 @@ ParseRare(text, ByRef block, ByRef who, ByRef rarity, ByRef complete := "") {
         if (!RegExMatch(line, "i)^(.*?)\s*\b(?:HAS\W+)?(?:\S{0,2}[UV]\s?[S5]\s?T\W+)?SPAWN\w*\W+F[O0]R\W+(.+)$", m))
             continue
         block := RegExReplace(RegExReplace(m1, "i)\s+HAS$"), "^[^A-Za-z0-9]+|[^A-Za-z0-9]+$")
+        ; the last sign of the name can stick to JUST ("RELIX" + omega + "JUST" was read as "REL(XOZUST"): cut it off
+        if (StrLen(block) > 6 && !RegExMatch(line, "i)\s\S{0,2}[UV]\s?[S5]\s?T\W+SPAWN") && RegExMatch(block, "i)^(.{2,}?)[^\sA-Za-z]?\S[UV][S5]T$", mj))
+            block := RegExReplace(mj1, "[^A-Za-z0-9]+$")
         rest := m2
         rarity := ""
         ; the chance inside the brackets, e.g. [1/10,000,000]
@@ -4515,7 +4530,7 @@ part =
  {t: 7, r: [0, 276, 664, 120], P: 1, h: 'Sample messages and results', w: 560, b: '<p><b>Sample messages</b> sends an example to your Discord, so you can see what a rare find, rare crate or new worker looks like.</p><p><b>Latest result</b> shows how the last test went. Full reports are saved next to BMR.ahk. Send those if you ask for help.</p>'},
  {t: 8, r: [0, 0, 664, 102], P: 1, h: 'Your totals', w: 540, b: '<p>Everything since you first used BMR: how long it ran, how many cycles, rare blocks, rare crates and crates bought.</p><p>These are kept when you close BMR.</p>'},
  {t: 8, r: [0, 120, 664, 278], P: 1, h: 'Biomes found', w: 674, b: '<p>How often each biome came, and below it how many blocks of 1 in 1,000,000 or rarer you found there. Click a biome to see them.</p>'},
- {t: 9, r: [0, 0, 326, 240], P: 1, live: 1, h: 'Collection', b: tl(['Speed', '1 is normal speed and 2 is twice as fast. More than 10 can lag on slower PCs.']) + tl(['Camera turn and tilt', 'How far BMR turns the camera before collecting. Keep 355 and 250 unless the test ends up wrong.']) + tl(['Test camera', 'Shows where the camera ends up, without collecting.']), n: 'Make sure your mouse sensitivity is set to 1 before running the collection. In Roblox, press Esc and open Settings.'},
+ {t: 9, r: [0, 0, 326, 240], P: 1, live: 1, h: 'Collection', b: tl(['Speed', '1 is normal speed and 2 is twice as fast. More than 10 can lag on slower PCs.']) + tl(['Camera turn and tilt', 'How far BMR turns the camera before collecting. Only the turn has to be roughly right. BMR straightens the rest, and on trips it always looks fully down.']) + tl(['Test camera', 'Shows where the camera ends up, without collecting.']), n: 'Make sure your mouse sensitivity is set to 1 before running the collection. In Roblox, press Esc and open Settings.'},
  {t: 9, r: [338, 0, 326, 222], P: 1, live: 1, h: 'Screen size', b: '<p>Pick the size of your screen. BMR shows the size it found under the buttons. If yours isn\'t listed, pick <b>Custom</b>, type it in and press <b>Apply</b>.</p><p>BMR can\'t find anything on screen if this is wrong.</p>'},
  {t: 9, r: [0, 252, 326, 144], P: 1, live: 1, h: 'Visual effects', b: '<p>How much this window moves and sparkles. Pick <b>Low</b> if your PC is slow. It doesn\'t change how BMR plays.</p>'},
  {t: 9, r: [338, 234, 326, 162], P: 1, live: 1, h: 'Screenshots and display', b: '<p>BMR is normally invisible in screenshots and recordings. Turn this on to show it.</p>', n: 'Set Windows scaling to 100% (Windows Settings, System, Display) and play Roblox in fullscreen.'},
@@ -4537,11 +4552,11 @@ function tourShow(i) {
   if (s.r) { r = s.r; x = r[0] + (s.P ? 196 : 0) - 5; y = r[1] + (s.P ? 86 : 0) - 5; w = r[2] + 10; h = r[3] + 10; } else { x = W / 2; y = H / 2; w = 0; h = 0; }
   put4('td1', 0, 0, W, y); put4('td2', 0, y + h, W, H - y - h); put4('td3', 0, y, x, h); put4('td4', x + w, y, W - x - w, h);
   put4('tring', x, y, w, h); $('tring').style.display = s.r ? '' : 'none';
-  put4('tblock', x, y, w, h); $('tblock').style.display = (s.r && !s.live) ? '' : 'none';
 )
     h .= part "`n"
 part =
 (LTrim Join`n %
+  put4('tblock', x, y, w, h); $('tblock').style.display = (s.r && !s.live) ? '' : 'none';
   for (first = i; first > 0 && TOUR[first - 1].t == s.t; first--) {}
   for (n = first; n < TOUR.length && TOUR[n].t == s.t; n++) {}
   k = i === 0 || i == TOUR.length - 1;
@@ -4657,33 +4672,104 @@ JsonEsc(s) {
 }
 
 ; ------------------------------ COLLECTING ------------------------------
-; reset the character, wait 5 s, zoom all the way out, turn the camera 180 degrees and tilt it down
-ResetAndAim() {
-    global CamTurn, CamTilt
-    EnsureRoblox()
-    ShopCloseIfOpen("before a reset")
-    MenusClose("before a reset")
-    KeySend("{Esc}")
-    Wait(1000)
-    KeySend("r")
-    Wait(500)
-    KeySend("{Enter}")
-    Wait(5000)
-    if (ShopCloseIfOpen("after a reset"))        ; it was hidden by a spawning biome before
-        Wait(500)
-    if (MenusClose("after a reset"))
+; reset the character, zoom all the way out, turn the camera 180 degrees and tilt it down. Then a look whether it
+; worked: the player has to stand on the white spawn square. If not, once more.
+; nav = true (shop, Santa, milestones): the camera has to look down as far as Roblox allows, whatever the tilt setting is
+ResetAndAim(nav := false) {
+    global CamTurn, CamTilt, TurnFix
+    static miss := 0
+    full := Round(Abs(CamTurn) * 0.8), tilt := CamTilt      ; 180 degrees = CamTurn pixels, so this is 144 degrees: always enough
+    if (nav && Abs(CamTilt) < full)
+        tilt := (CamTilt < 0) ? -full : full
+    Loop, 2
+    {
+        EnsureRoblox()
+        ShopCloseIfOpen("before a reset")
+        MenusClose("before a reset")
+        ResetPress()
+        Wait(5000)
+        if (ShopCloseIfOpen("after a reset"))        ; it was hidden by a spawning biome before
+            Wait(500)
+        if (MenusClose("after a reset"))
+            Wait(300)
+        MouseMove, % A_ScreenWidth // 2, % A_ScreenHeight // 2, 0
+        ; zoom out: mouse wheel down (sent quickly; Roblox stops at its maximum distance)
+        SetKeyDelay, 5, 5
+        try KeySend("{WheelDown 60}")
+        SetKeyDelay, 30, 30
+        Wait(400)
+        CameraDrag(CamTurn + TurnFix, 0)      ; turn round
         Wait(300)
-    MouseMove, % A_ScreenWidth // 2, % A_ScreenHeight // 2, 0
-    ; zoom out: mouse wheel down (sent quickly; Roblox stops at its maximum distance)
-    SetKeyDelay, 5, 5
-    try KeySend("{WheelDown 60}")
-    SetKeyDelay, 30, 30
-    Wait(400)
-    CameraDrag(CamTurn, 0)      ; turn round
-    Wait(300)
-    CameraDrag(0, CamTilt)      ; look down
-    Wait(300)
-    MenusClose("after aiming")
+        CameraDrag(0, tilt)      ; look down
+        Wait(300)
+        MenusClose("after aiming")
+        if (AimCheck()) {
+            miss := 0
+            return true
+        }
+        ; not found. While collecting that is only a reason to try again when it normally is found
+        if (A_Index = 2 || (!nav && (miss >= 2 || Abs(CamTilt) < full * 0.6)))
+            break
+        DebugLog("the reset or the camera did not work (no spawn square under the player) - once more")
+        t0 := A_TickCount
+        while (A_TickCount - t0 < 12000) {           ; a biome or a cutscene right now? Let it finish first
+            h := HudScan()
+            if (h.ok)
+                break
+            Wait(400)
+        }
+    }
+    miss++
+    return false
+}
+
+; Esc, R, Enter. Nothing may come in between: a second Esc would only close the menu again, without a reset.
+ResetPress() {
+    global stopRequested
+    KeySend("{Esc}")
+    up := true
+    try {
+        ShopWait(1000)
+        KeySend("r")
+        ShopWait(500)
+        KeySend("{Enter}")
+        up := false
+    } finally {
+        if (up)
+            KeySend("{Esc}")
+    }
+}
+
+; Is the spawn square under the player? Also straightens the view when the turn setting is not quite right for this PC.
+AimCheck() {
+    global CamTurn, TurnFix
+    static goalA := -0.045                           ; how the click pattern was recorded (2.6 degrees short of 180)
+    S := NavFindSquare(), was := 0
+    Loop, 3
+    {
+        edge := IsObject(S) && (S.ang < -0.09 || S.ang > 0.1)      ; NavFindSquare only looks between -7 and +8 degrees
+        if (!IsObject(S) || S.score < 960 || edge) {   ; perhaps the view is turned further than that
+            q := NavFindWide()
+            if (IsObject(q) && (!IsObject(S) || q.score > S.score + 40 || (edge && q.score > S.score - 60)))
+                S := q
+        }
+        if (!IsObject(S))
+            return false
+        off := S.ang - goalA
+        if (Abs(off) < 0.07)
+            return true
+        if (was && Abs(off) >= was) {                ; turning did not help: leave it alone
+            TurnFix := 0
+            return true
+        }
+        was := Abs(off), dx := Round(-off * Abs(CamTurn) / 3.14159)
+        DebugLog("the camera is " Round(off * 57.3) " degrees off - turning it by " dx " pixels")
+        TurnFix += dx
+        CameraDrag(dx, 0)
+        Wait(300)
+        S := NavFindSquare()
+    }
+    return true
 }
 
 ; holds the right mouse button and moves the mouse by dx, dy in small steps (rotates the Roblox camera)
@@ -5102,6 +5188,28 @@ NavFindSquare() {
     return IsObject(q) ? q : S
 }
 
+; the same for a view that is turned up to 45 degrees too far or not far enough (zoomed out all the way)
+NavFindWide() {
+    global NavZf
+    NavZf := 1, k := A_ScreenHeight / 1440, best := {t: 0}
+    img := NavGrab(A_ScreenWidth / 2 - 190 * k, A_ScreenHeight / 2 - 190 * k, 380 * k, 380 * k)
+    if (!IsObject(img))
+        return ""
+    Loop, 53
+    {
+        ang := -0.78 + 0.03 * (A_Index - 1)
+        Loop, 4
+        {
+            side := (55 + 2 * A_Index) * k
+            NavOutline(ol, side, ang, 0, 0)
+            sc := NavMatch(img, ol, -37 * k, 37 * k, -37 * k, 37 * k, 2, u, v, sm)
+            if (sc * 10 + sm > best.t)
+                best := {t: sc * 10 + sm, side: side, ang: ang, u: u, v: v, score: sc}
+        }
+    }
+    return (best.t && best.score >= 750) ? best : ""
+}
+
 NavFindSquare_(inner) {
     global NavZf
     NavZf := 1, k := A_ScreenHeight / 1440
@@ -5453,6 +5561,9 @@ NavWalk(logFile) {
     seg := 1, t0 := A_TickCount, seenT := t0, speed := 0, keys := "", keyT := t0
     markX := S.x, markY := S.y, markT := t0, tries := 0, logT := 0, spX := S.x, spY := S.y, spT := t0, byGround := false
     res := "", dGoal := 99, lookT := 0, opened := false, talkSeen := false, arrived := false, fails := 0, wide := false
+    far := 0, farT := t0, cum := [0], onRoute := true
+    Loop, % n - 1
+        cum.Push(cum[A_Index] + Sqrt((P[A_Index + 1][1] - P[A_Index][1]) ** 2 + (P[A_Index + 1][2] - P[A_Index][2]) ** 2))
     spots := [[-2.72, 6.00], [-2.92, 6.40], [-2.70, 6.20]], endR := 0.1      ; places along the counter to try when E VIEW does not show
     while (res = "") {
         if (stopRequested) {
@@ -5463,7 +5574,7 @@ NavWalk(logFile) {
             NavKeys(""), keys := "", hold := A_TickCount
             while (paused && !stopRequested)
                 Sleep, 50
-            hold := A_TickCount - hold, t0 += hold, seenT += hold, markT += hold, spT += hold
+            hold := A_TickCount - hold, t0 += hold, seenT += hold, markT += hold, spT += hold, farT += hold
             continue
         }
         now := A_TickCount
@@ -5501,7 +5612,7 @@ NavWalk(logFile) {
                 break
             }
             Sleep, 20
-            markT := now
+            markT := now, farT := now
             continue
         }
         ; --- where on the route: nearest point from here on, never backwards ---
@@ -5575,11 +5686,19 @@ NavWalk(logFile) {
             }
             NavLog(logFile, "no E VIEW at " Round(S.x, 2) ", " Round(S.y, 2) (pr = "talk" ? " (E TALK instead)" : "") " - trying " to[1] ", " to[2])
             NavTrack(S, 90 * A_ScreenHeight / 1440, 0, true)
-            P := [[S.x, S.y], to], n := 2, seg := 1, endR := 0.07
+            P := [[S.x, S.y], to], n := 2, seg := 1, endR := 0.07, onRoute := false
             markT := A_TickCount, seenT := markT, markX := S.x, markY := S.y
             continue
         }
         ; --- stuck? (a player or a lamp in the way) ---
+        ; pushed back again and again: moving, but not getting any further
+        if (onRoute) {
+            w := cum[bi] + bt * (cum[bi + 1] - cum[bi])
+            if (w > far + 0.08)
+                far := w, farT := now
+            else if (now - farT > 3500 && dGoal >= 0.7 && keys != "")
+                markX := S.x, markY := S.y, markT := now - 9999
+        }
         if (Sqrt((S.x - markX) ** 2 + (S.y - markY) ** 2) > 0.08)
             markX := S.x, markY := S.y, markT := now
         else if (now - markT > 600 && keys != "") {
@@ -5592,6 +5711,20 @@ NavWalk(logFile) {
             if (tries > 6) {
                 res := "blocked at " Round(S.x, 2) ", " Round(S.y, 2)
                 break
+            }
+            farT := now
+            if (S.y > 1.75 && S.y < 3.6 && dGoal > 2) {     ; on the bridge: a step aside would be a fall, so back a bit and jump
+                if (tries > 1) {
+                    NavKeys("s")
+                    Sleep, 220
+                    NavKeys("w")
+                    Sleep, 120
+                }
+                Send, {Space down}
+                Sleep, 60
+                Send, {Space up}
+                markT := A_TickCount, farT := markT, markX := S.x, markY := S.y
+                continue
             }
             Send, {Space down}
             Sleep, 60
@@ -5653,7 +5786,7 @@ NavTestLabel:
     Sleep, 500
     navRes := "", navOpen := false
     try {
-        ResetAndAim()
+        ResetAndAim(true)
         navRes := NavWalk(navLogF)
     } catch navErr
         navRes := IsObject(navErr) ? "error: " navErr.Message " (line " navErr.Line ")" : navErr
@@ -5798,7 +5931,7 @@ ShopTrip() {
     JS("toast", ShopTries ? "Missed the crate shop - trying again" : "Going to the crate shop")
     try {
         CycleStart := A_TickCount
-        ResetAndAim()
+        ResetAndAim(true)
         res := NavWalk(logF)
         if (res = "stopped")
             throw "stopped"
@@ -5825,7 +5958,7 @@ ShopTrip() {
     } else {
         ShopTries++
         DebugLog("crate shop try " ShopTries " failed: " res)
-        if (ShopTries >= 5) {                          ; five tries per restock, then back to collecting
+        if (ShopTries >= 3) {                          ; three tries per restock, then back to collecting
             ShopNextAt := nextOne, ShopTries := 0, cut := 0
             JS("toast", "Crate shop: gave up until the next restock", 1)
         }
@@ -6172,6 +6305,17 @@ ShopOpen(logF) {
             ShopWait(60)
             pr := NavPrompt()
         }
+        if (pr = "" && A_Index > 1 && ShopReadView(logF)) {      ; the letters look different on this screen: read them with Windows
+            KeySend("e")
+            t0 := A_TickCount
+            while (A_TickCount - t0 < 1500) {
+                ShopWait(80)
+                if (IsObject(ShopFindX())) {
+                    ShopWait(700)
+                    return true
+                }
+            }
+        }
         if (pr = "view") {
             if (NavPressView(logF)) {
                 ShopWait(700)
@@ -6189,6 +6333,24 @@ ShopOpen(logF) {
     }
     try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_noview.png", 0.5)
     return false
+}
+
+; the bubble read as text: true only when "View" is there and nothing like "Talk", on two looks
+ShopReadView(logF) {
+    global R
+    Loop, 2
+    {
+        t := Format("{:U}", OcrRegion(A_ScreenWidth / 2 - 340 * R, A_ScreenHeight / 2 - 260 * R, 680 * R, 420 * R, 1, A_Index = 2))
+        if (!RegExMatch(t, "(^|[^A-Z])V[I1L|]E[WV]+([^A-Z]|$)") || RegExMatch(t, "TA[L1I|]K|PRESENT|UN[L1I|]OCK")) {
+            if (A_Index = 2 || InStr(t, "TALK"))
+                NavLog(logF, "read around the player: " SubStr(RegExReplace(t, "\s+", " "), 1, 120))
+            return false
+        }
+        if (NavPrompt() = "talk")
+            return false
+    }
+    NavLog(logF, "read E VIEW with Windows - pressing E")
+    return true
 }
 
 ; closes the menu with its red X, and makes sure that it is really gone: a spawning biome hides the menu for a
@@ -7328,7 +7490,7 @@ RareVideoJson(block, rarity, hud, bio, color, foundT, mention, test) {
     if (icon)
         top := "{""type"":9,""components"":[" top "],""accessory"":{""type"":11,""media"":{""url"":""attachment://bmr.png""}}}"
     box := top ",{""type"":10,""content"":""" info """},{""type"":12,""items"":[{""media"":{""url"":""attachment://rare.mp4""}}]}"
-        . ",{""type"":10,""content"":""-# BMR v2.0 \u2022 by melonking665 \u2022 [github.com/MelonKing65/BMR](https://github.com/MelonKing65/BMR) \u2022 <t:" UnixNow() ":f>""}"
+        . ",{""type"":10,""content"":""-# BMR v" BmrVer " \u2022 by melonking665 \u2022 [github.com/MelonKing65/BMR](https://github.com/MelonKing65/BMR) \u2022 <t:" UnixNow() ":f>""}"
     p := "{""username"":""BMR"",""flags"":32768,""allowed_mentions"":{""parse"":[""users"",""roles""]},""components"":["
     if (mention != "")
         p .= "{""type"":10,""content"":""" JsonEsc(mention) """},"
@@ -7965,7 +8127,7 @@ PresTrip() {
     JS("toast", "Going to Santa's presents")
     try {
         CycleStart := A_TickCount
-        ResetAndAim()
+        ResetAndAim(true)
         res := PresWalk(logF)
         if (res = "stopped")
             throw "stopped"
@@ -8607,7 +8769,17 @@ PresButton(kind) {
         if (NavWordMiss(img, W[kind z]) <= 6)
             return kind
     }
-    return "?"
+    ; no red, no black, nothing else on it, but the letters look a bit different here: read the word with Windows.
+    ; two looks have to say exactly that word, and a digit (a price) or "Skip" in any of them rules it out
+    hits := 0
+    for _, z in ((kind = "open") ? [[1, 1, 75], [0.5, 1, 75], [0.35, 1, 75], [0.7, 1, 75], [0.7, 0, 75]] : [[1, 1, 50], [1, 0, 50], [0.5, 1, 50], [0.5, 2, 50], [0.35, 1, 50]]) {
+        t := Format("{:U}", OcrRegion(cx - 200 * R, cy - z[3] * R, 400 * R, 2 * z[3] * R, z[1], z[2]))
+        if (kind = "open" && RegExMatch(t, "[2-9]|SK|KIP"))
+            return "?"
+        if (RegExMatch(t, "(^|[^A-Z])" ((kind = "open") ? "[O0]PEN" : "THANKS") "([^A-Z]|$)"))
+            hits++
+    }
+    return (hits >= 2) ? kind : "?"
 }
 
 ; clicks "Open!" or "Thanks!" after three separate looks that it is really that button
@@ -8688,8 +8860,7 @@ PresVisit(logF) {
     } else {
         NavLog(logF, (b = "robux") ? "the button costs Robux (Skip) - not clicked" : ("no Open! button (" (b = "" ? "nothing green" : b) ")"))
         res := (b = "robux") ? "not ready" : "the Open! button did not show up"
-        if (b != "robux")
-            try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_santa2.png", 0.5)
+        try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_santa2.png", 0.5)
     }
     PresClose(logF)
     return res
@@ -8894,7 +9065,7 @@ SantaTestLabel:
     try {
         presSt := PresLook()
         NavLog(navLogF, "present icon: " (presSt = "" ? "not found" : presSt))
-        ResetAndAim()
+        ResetAndAim(true)
         navRes := PresWalk(navLogF)
         if (navRes = "ok")
             navRes := PresVisit(navLogF)
@@ -9126,7 +9297,7 @@ HellRun() {
     Loop
     {
         MsMode := ""
-        ResetAndAim()
+        ResetAndAim(true)
         r1 := HellWalk(logF, S9)
         if (IsObject(S9))
             S0 := S9
@@ -9242,7 +9413,7 @@ PlaceRun() {
     P := PlaceNew(), DebugLog("place milestone: started"), shutN := 0
     Loop, 2                                            ; the camera has to look down at the spawn square
     {
-        ResetAndAim()
+        ResetAndAim(true)
         if (IsObject(NavFindSquare()))
             break
         DebugLog("place milestone: the camera does not look down at the spawn square" (A_Index = 1 ? " - aiming again" : ""))
@@ -9267,7 +9438,7 @@ PlaceRun() {
                 DebugLog("place milestone: the inventory does not open - aiming again")
                 shutN := 0, MsMode := ""
                 ReleaseKeys()
-                ResetAndAim()
+                ResetAndAim(true)
                 PlaceZoom()
                 MsMode := "place"
             }
@@ -9706,7 +9877,7 @@ return
 PlaceTest(logF) {
     P := PlaceNew(), P.logF := logF, P.pics := 1
     try {
-        ResetAndAim()
+        ResetAndAim(true)
         PlaceZoom()
         t1 := A_TickCount, bad := 0
         while (P.n < 5) {
@@ -10847,6 +11018,24 @@ ChatScan() {
     ChatBase := true
 }
 
+; the listed block for a name as it was read. An extra sign at the end (part of the omega or of JUST) may be cut off,
+; but only when what is left is exactly a listed name.
+RareLookup(raw) {
+    lk := BlockLookup(raw)
+    if (IsObject(lk) && lk.exact)
+        return lk
+    Loop, 3
+    {
+        L2 := StrLen(raw) - A_Index
+        if (L2 < 5)
+            break
+        l3 := BlockLookup(SubStr(raw, 1, L2))
+        if (IsObject(l3) && l3.exact)
+            return {name: l3.name, rarity: l3.rarity, exact: false}
+    }
+    return lk
+}
+
 ; a misread name, but the rarity belongs to exactly one block with a somewhat similar name
 BlockByRarity(nm, n) {
     mut := "", mult := 1, s := BlockKey(nm)
@@ -10854,11 +11043,16 @@ BlockByRarity(nm, n) {
         mut := "Chromatic ", mult := 25, s := SubStr(s, 10)
     else if (Lev(SubStr(s, 1, 8), "INVERTED") <= 2)
         mut := "Inverted ", mult := 10, s := SubStr(s, 9)
-    hit := "", k := 0
+    hit := "", k := 0, bd := 99, sec := 99
     for _, b in BlockTable()
-        if (b.n * mult = n)
-            hit := b, k++
-    if (k != 1 || Lev(s, hit.key) > StrLen(hit.key) * 0.7)
+        if (b.n * mult = n) {
+            d := Lev(s, b.key), k++
+            if (d < bd)
+                sec := bd, bd := d, hit := b
+            else if (d < sec)
+                sec := d
+        }
+    if (!k || bd > StrLen(hit.key) * 0.7 || (k > 1 && (bd > StrLen(hit.key) * 0.5 || sec - bd < 2)))
         return ""
     return {name: mut hit.name, rarity: "1/" Commas(n), exact: false}
 }

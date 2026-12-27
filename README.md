@@ -57,7 +57,7 @@ A tutorial opens the first time you start BMR and explains every tab. You can op
 
 **Make sure your mouse sensitivity is set to 1 in Roblox before you start collecting.**
 
-Your own private server works best.
+Use your own private server. Other players can block the way to the shop.
 
 ## Keys
 
