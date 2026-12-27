@@ -152,6 +152,18 @@ global LostWhy := ""
 global CollectOn := 1           ; collect blocks; 0 = only watch, also in the background
 global StayOn := 1              ; only watching: a tiny input every 15 minutes, so Roblox does not disconnect
 global Collecting := false      ; a collecting cycle is under way
+
+; milestones (Milestones tab)
+global MsJump := 0, MsStuds := 0, MsPlace := 0, MsHell := 0
+global MsMode := ""             ; what the held milestone keys are for right now
+global MsKeys := {}             ; milestone keys that are down (not in Held: they must not stop the screen reading)
+global MsZoomTop := 99, ChatNext := 0, ChatSeen := {}, ChatBase := false, RareSelf := "", RareSelfFor := "", OcrLang := ""
+global MsZoom := 8                ; placing: wheel steps closer to the player
+global MsS := "", MsX0 := 0, MsOwe := 0, MsTrim := 0, MsLookT := 0       ; keeping the stud steps in place (see MsLook)
+global MpOn := 1, MpNow := false, MpNextAt := 0, MpTries := 0, MpForce := false, MpBase := true      ; milestone progress page
+global Finds := []              ; every rare block found (Stats tab)
+global MsHalt := false          ; placing stopped itself, because the block went missing
+global NowMode := "collect"     ; hell / place / collect / watch
 global BackDC := 0, BackT := 0, BackState := "", BackForce := false
 
 ; clips of rare finds (Clips tab)
@@ -183,6 +195,9 @@ LoadRejoin()
 LoadClips()
 LoadWatch()
 LoadPres()
+LoadMile()
+LoadProg()
+FindsLoad()
 IniRead, FxLevel, %iniFile%, UI, fxlevel, 1
 FxLevel := (FxLevel = 0 || FxLevel = 2) ? FxLevel + 0 : 1
 IniRead, ShowCap, %iniFile%, UI, show_capture, 0
@@ -273,6 +288,7 @@ RefreshButtons()
 OnExit, DoExit
 SetTimer, UpdateClock, 500
 SetTimer, CrateCheck, 1000
+SetTimer, RareSelfLabel, -1500
 return
 
 ; ------------------------------ LABELS ------------------------------
@@ -354,6 +370,7 @@ UpdateClock:
     JS("setClock", FmtTime(runMs), FmtTime(lifeRuntimeMs))
     JS("setShopLine", ShopStatus())
     JS("setWatchLine", WatchStatus())
+    JS("setRareLine", RareProblem())
 return
 
 ; ------------------------------ HOTKEYS ------------------------------
@@ -520,7 +537,15 @@ StartMacro:
     StopReason := ""
     lastTick := A_TickCount
     Collecting := false
-    if (CollectOn)
+    ChatBase := false, ChatSeen := {}, ChatNext := 0
+    if (RareProblem() != "")
+        DebugLog("rare find check: " RareProblem()), JS("toast", "Rare finds: " RareProblem(), 1)
+    else
+        DebugLog("rare find check: ok, Windows text reading in " (OcrLang != "" ? OcrLang : "?"))
+    leftLog := 0
+    MpBase := true, MpNextAt := 0, MpTries := 0, MpForce := false
+    MsHalt := false, MsMode := "", NowMode := ActMode()
+    if (NowMode != "watch")
         MoveOutOfTheWay()
     JS("setCycles", 0)
     SetState("Running")
@@ -531,11 +556,12 @@ StartMacro:
     CycleStart := A_TickCount, OcrFails := 0, OcrReads := 0, ScanErrors := 0
     DebugLog("macro started  (rare block switches: ping " (Opt["pings_master"] && Opt["ping_rareblock"] ? "on" : "off") ", message " (Opt["msgs_master"] && Opt["msg_rareblock"] ? "on" : "off") ", name '" PlayerName "', Detect Minimum " DetectMin ")")
     DllCall("SetThreadExecutionState", "UInt", 0x80000003)     ; keep the PC and the screen awake while running
-    if (CollectOn)
+    SetTimer, MsTickLabel, 10
+    if (NowMode != "watch")
         WinActivate, ahk_exe RobloxPlayerBeta.exe
     else
         DebugLog("only watching: collecting is off" (ShopAuto ? ", crate shop trips are on" : ", crate shop trips are off"))
-    if (CollectOn && !LoadPattern().Length()) {
+    if (NowMode = "collect" && !LoadPattern().Length()) {
         JS("toast", "ClickPattern.rec is missing or empty - put it next to BMR.ahk", 1)
         FileAppend, % A_Now " - ClickPattern.rec missing or empty`n", %A_ScriptDir%\BMR.log
     }
@@ -551,38 +577,53 @@ StartMacro:
             while (RareQueue.Length() && A_TickCount < waitT)
                 Wait(250)
             if (ShopDue()) {                  ; crates to buy: go to the shop first, then start collecting
-                backWin := CollectOn ? 0 : WinExist("A")
+                backWin := (ActMode() != "watch") ? 0 : WinExist("A")
                 try ShopTrip()
                 finally
                     ReturnTo(backWin)         ; only watching: back to the window you were using
                 continue
             }
             if (PresDue()) {                  ; Santa's present is ready: fetch it first
-                backWin := CollectOn ? 0 : WinExist("A")
+                backWin := (ActMode() != "watch") ? 0 : WinExist("A")
                 try PresTrip()
                 finally
                     ReturnTo(backWin)
                 continue
             }
-            if (!CollectOn) {
+            if (MpDue()) {                    ; every hour: read the milestones
+                backWin := (ActMode() != "watch") ? 0 : WinExist("A")
+                try MpTrip()
+                finally
+                    ReturnTo(backWin)
+                continue
+            }
+            NowMode := ActMode()
+            if (NowMode = "watch") {
                 WatchLoop()
                 continue
             }
             Collecting := true
             CycleStart := A_TickCount
+            if (NowMode = "hell")                 ; milestone: die in Hell until the biome is over
+                HellRun()
+            if (NowMode = "place")                ; milestone: place blocks instead of collecting
+                PlaceRun()
             ResetAndAim()
             if (!LoadPattern().Length()) {
                 Wait(1000)                    ; no pattern: just keep watching the screen
                 continue
             }
+            MsLookReset()
+            MsMode := "collect"                   ; from here on: jumping / stud steps, if switched on
             Loop
                 PlayPattern()
         } catch e {
+            MsMode := ""
             ReleaseKeys()
             Collecting := false
             if (!IsObject(e) && e = "mode")
                 continue
-            if (!IsObject(e) && e = "restart" && !CollectOn)      ; only watching: nothing to restart
+            if (!IsObject(e) && e = "restart" && NowMode = "watch")      ; only watching: nothing to restart
                 continue
             if (!IsObject(e) && e = "restart") {
                 CycleStart := A_TickCount            ; the failsafe counts from here
@@ -601,7 +642,9 @@ StartMacro:
             if (!IsObject(e) && e = "menu")              ; the reset at the start of the next cycle closes it
                 continue
             if (!IsObject(e) && e = "shop") {
-                DebugLog(ShopDue() ? "crate shop restocked - leaving collecting to go there" : "santa: leaving collecting to open the present")        ; the crate shop restocked: the loop starts with a trip there
+                if (A_TickCount - leftLog > 10000)
+                    DebugLog(ShopDue() ? "crate shop restocked - leaving collecting to go there" : (PresDue() ? "santa: leaving collecting to open the present" : "milestones: leaving collecting to read them"))        ; the crate shop restocked: the loop starts with a trip there
+                leftLog := A_TickCount
                 CycleStart := A_TickCount
                 continue
             }
@@ -622,6 +665,8 @@ StartMacro:
             break
         }
     }
+    MsMode := ""
+    SetTimer, MsTickLabel, Off
     ReleaseKeys()
     scanSafe := false, scanIdle := false
     Collecting := false
@@ -640,7 +685,7 @@ return
 ; All screen reading happens inside Wait(), and only when there is enough time left before the
 ; macro's next key change. That way a check can never make a key stay held too long.
 MaybeScan(left) {
-    global running, paused, PlayerName, PendingStart, LastHud, RarePend, OcrReads, ScanErrors, BagNext, PresNext
+    global running, paused, PlayerName, PendingStart, LastHud, RarePend, OcrReads, ScanErrors, BagNext, PresNext, NowMode, ChatNext
     static tHud := 0, tBanner := 0, tRare := 0, tPend := 0, tCrate := 0, tCut := 0, cut := false, tBeat := 0
     if (!running || paused)
         return
@@ -671,9 +716,13 @@ MaybeScan(left) {
         }
         return
     }
+    if (PlayerName != "" && now >= ChatNext && !IsObject(RarePend) && (!anyHeld || left >= 900))      ; the chat, as a second chance
+        ChatScan()
     if (now >= PresNext && (!anyHeld || left >= 700))     ; is a present ready?
         PresStep()
-    if (now >= BagNext && (!anyHeld || left >= 700))      ; the red number on the inventory
+    if (MsStuds && MsMode = "collect" && now >= MsLookT && (!anyHeld || left >= 400))      ; stud steps: still in place?
+        MsLook()
+    if (now >= BagNext && NowMode != "place" && (!anyHeld || left >= 700))      ; the red number on the inventory
         BagStep()
     ; each check has its own interval. The one that has waited longest (compared with its interval)
     ; goes next, so a check can never be crowded out by the others.
@@ -852,13 +901,26 @@ HookPump() {
     if (IsObject(HookReq)) {
         done := 0
         err := ""
+        pics := HookCur.img != "" && !InStr(HookCur.img, ".mp4")
         try done := HookReq.WaitForResponse(0)
         catch
             err := "no connection"
+        if (err != "" && pics && A_TickCount - HookStart > 4000) {        ; the picture was on its way already: sending it
+            DebugLog("Discord did not answer about '" HookCur.label "' - not sending it twice")       ; again could show it twice
+            job := HookCur, HookReq := "", HookCur := ""
+            HookDone(job, 0, "no answer from Discord (it may have arrived)")
+            return
+        }
         if (err = "" && !done) {
-            if (A_TickCount - HookStart < (InStr(HookCur.img, ".mp4") ? 240000 : 20000))      ; a video takes longer
+            if (A_TickCount - HookStart < (InStr(HookCur.img, ".mp4") ? 240000 : (pics ? 120000 : 20000)))      ; pictures and videos take longer
                 return
             err := "timed out"
+            if (pics) {
+                DebugLog("Discord took too long for '" HookCur.label "' - not sending it twice")
+                job := HookCur, HookReq := "", HookCur := ""
+                HookDone(job, 0, "no answer from Discord (it may have arrived)")
+                return
+            }
         }
         job := HookCur
         req := HookReq
@@ -872,6 +934,10 @@ HookPump() {
                 return
             }
             err := "HTTP " st
+            if (pics && !st) {                         ; no readable answer, but the picture has gone out
+                HookDone(job, 0, "no answer from Discord (it may have arrived)")
+                return
+            }
             if (st = 429) {          ; rate limited: wait as long as Discord asks
                 ra := 0
                 try ra := req.GetResponseHeader("Retry-After") + 0
@@ -912,7 +978,7 @@ HookPump() {
         try req.Option(9) := 0x2800      ; TLS 1.2 + 1.3
         catch
             try req.Option(9) := 0x800   ; TLS 1.2 (older Windows)
-        big := InStr(job.img, ".mp4") ? 120000 : 15000
+        big := InStr(job.img, ".mp4") ? 120000 : ((job.img != "") ? 100000 : 15000)
         req.SetTimeouts(5000, 5000, big, big)
         hookU := Trim(WebhookUrl)
         if (job.v2)                      ; message layout with the video inside the box
@@ -969,12 +1035,15 @@ MakeBody(json, ByRef ctype, img := "") {
             imgLen := isz
         }
     }
+    jpg := InStr(img, ".jpg") ? true : false
+    if (jpg)
+        json := StrReplace(json, "attachment://biome.png", "attachment://biome.jpg")
     b := "BMRFormBoundary7Qx2Lm"
     ctype := "multipart/form-data; boundary=" b
     p1 := "--" b "`r`nContent-Disposition: form-data; name=""payload_json""`r`nContent-Type: application/json`r`n`r`n" json "`r`n"
     p2 := pngLen ? "--" b "`r`nContent-Disposition: form-data; name=""files[0]""; filename=""bmr.png""`r`nContent-Type: image/png`r`n`r`n" : ""
     p3 := pngLen ? "`r`n" : ""
-    p4 := imgLen ? "--" b "`r`nContent-Disposition: form-data; name=""files[" (pngLen ? 1 : 0) "]""; filename=""" (InStr(img, ".mp4") ? "rare.mp4""`r`nContent-Type: video/mp4" : "biome.png""`r`nContent-Type: image/png") "`r`n`r`n" : ""
+    p4 := imgLen ? "--" b "`r`nContent-Disposition: form-data; name=""files[" (pngLen ? 1 : 0) "]""; filename=""" (InStr(img, ".mp4") ? "rare.mp4""`r`nContent-Type: video/mp4" : (jpg ? "biome.jpg""`r`nContent-Type: image/jpeg" : "biome.png""`r`nContent-Type: image/png")) "`r`n`r`n" : ""
     p5 := imgLen ? "`r`n" : ""
     p6 := "--" b "--`r`n"
     ; text parts ("s") and the two pictures ("b": address + length), in order
@@ -1021,14 +1090,14 @@ HookPayload(title, desc, color, fields, mention := "", pingText := "", thumb := 
     e := "{""title"":""" title """,""description"":""" JsonEsc(desc) """,""color"":" color
     if (fields != "")
         e .= ",""fields"":[" fields "]"
-    e .= ",""author"":{""name"":""BMR""" (icon ? ",""icon_url"":""attachment://bmr.png""" : "") "}"
+    e .= ",""author"":{""name"":""BMR"",""url"":""https://github.com/MelonKing65/BMR""" (icon ? ",""icon_url"":""attachment://bmr.png""" : "") "}"
     if (biomeImg)                                    ; biome messages: the biome picture in the top-right corner
         e .= ",""thumbnail"":{""url"":""attachment://biome.png""}"
     else if (icon && thumb)
         e .= ",""thumbnail"":{""url"":""attachment://bmr.png""}"
     if (bigImg)                                      ; a claimed worker: the screenshot, large
         e .= ",""image"":{""url"":""attachment://biome.png""}"
-    e .= ",""footer"":{""text"":""BMR v2.0 \u2022 by melonking665""" (icon ? ",""icon_url"":""attachment://bmr.png""" : "") "}"
+    e .= ",""footer"":{""text"":""BMR v2.0 \u2022 by melonking665 \u2022 github.com/MelonKing65/BMR""" (icon ? ",""icon_url"":""attachment://bmr.png""" : "") "}"
     e .= ",""timestamp"":""" UtcIso() """}"
     p := "{""username"":""BMR"""
     if (mention != "")
@@ -1332,6 +1401,7 @@ UI_TestCam() {
 UI_SetPlayer(name) {
     global PlayerName, iniFile
     PlayerName := Trim(name)
+    SetTimer, RareSelfLabel, -1200
     IniWrite, %PlayerName%, %iniFile%, Player, name
 }
 
@@ -1383,7 +1453,7 @@ BuildState() {
     bp := ""
     for _, k in BiomeKeys
         bp .= (bp = "" ? "" : ",") """" k """:" (BiomePing[k] ? 1 : 0)
-    return "{""opts"":{" o "},""bping"":{" bp "},""url"":""" JsonEsc(WebhookUrl) """,""mid"":""" JsonEsc(RegExReplace(MentionId, "\D")) """,""player"":""" JsonEsc(PlayerName) """,""dmin"":""" (DetectMin ? Commas(DetectMin) : "") """,""speed"":""" PlaySpeed """,""camturn"":" CamTurn ",""camtilt"":" CamTilt ",""mtype"":""" MentionType """,""tour"":" TourAt ",""fx"":" FxLevel ",""showcap"":" ShowCap ",""collect"":" CollectMin ",""screen"":{""mode"":""" ScreenSel() """,""w"":" CustomW ",""h"":" CustomH ",""real"":""" A_ScreenWidth "x" A_ScreenHeight """},""detect"":""" JsonEsc(DetectText()) """,""watch"":" WatchJson() ",""clip"":" ClipJson() ",""rejoin"":" RejoinJson() ",""shop"":" ShopJson() ",""stats"":" StatsJson() "}"
+    return "{""opts"":{" o "},""bping"":{" bp "},""url"":""" JsonEsc(WebhookUrl) """,""mid"":""" JsonEsc(RegExReplace(MentionId, "\D")) """,""player"":""" JsonEsc(PlayerName) """,""dmin"":""" (DetectMin ? Commas(DetectMin) : "") """,""speed"":""" PlaySpeed """,""camturn"":" CamTurn ",""camtilt"":" CamTilt ",""mtype"":""" MentionType """,""tour"":" TourAt ",""fx"":" FxLevel ",""showcap"":" ShowCap ",""collect"":" CollectMin ",""screen"":{""mode"":""" ScreenSel() """,""w"":" CustomW ",""h"":" CustomH ",""real"":""" A_ScreenWidth "x" A_ScreenHeight """},""detect"":""" JsonEsc(DetectText()) """,""watch"":" WatchJson() ",""mile"":" MileJson() ",""prog"":" MpOn ",""clip"":" ClipJson() ",""rejoin"":" RejoinJson() ",""shop"":" ShopJson() ",""stats"":" StatsJson() "}"
 }
 
 ScreenSel() {
@@ -1402,7 +1472,7 @@ StatsJson() {
         total += v
         b .= (b = "" ? "" : ",") """" k """:" v
     }
-    return "{""runtime"":""" FmtTime(lifeRuntimeMs) """,""cycles"":" (lifeCycles + 0) ",""crates"":" (lifeCrates + 0) ",""rares"":" (lifeRares + 0) ",""bought"":" (lifeBought + 0) ",""b"":{" b "},""total"":" total "}"
+    return "{""runtime"":""" FmtTime(lifeRuntimeMs) """,""cycles"":" (lifeCycles + 0) ",""crates"":" (lifeCrates + 0) ",""rares"":" (lifeRares + 0) ",""bought"":" (lifeBought + 0) ",""b"":{" b "},""total"":" total ",""f"":" FindsJson() "}"
 }
 
 ; ------------------------------ UI HELPERS ------------------------------
@@ -1519,6 +1589,14 @@ MoveOutOfTheWay() {
         px := A_ScreenWidth / 2 + (e.x - 1280) * R, py := e.y * R
         x0 := Min(x0, px), y0 := Min(y0, py), x1 := Max(x1, px), y1 := Max(y1, py)
     }
+    if (MpOn || MpNow) {                             ; the quest menu: its icon, "Milestones" and Exit
+        busy.Push([200 * R, 580 * R, 570 * R, 830 * R])
+        busy.Push([1095 * R, 1215 * R, 1465 * R, 1335 * R])
+    }
+    if (MsPlace) {                                   ; the inventory: icon and first block, the red X
+        busy.Push([300 * R, 440 * R, 680 * R, 740 * R])
+        busy.Push([A_ScreenWidth / 2 + 850 * R, 100 * R, A_ScreenWidth / 2 + 1010 * R, 270 * R])
+    }
     if (x1 >= x0)
         busy.Push([x0 - 10, y0 - 10, x1 + 10, y1 + 10])
     ; the crate shop: its Buy / Claim button and the red X
@@ -1542,8 +1620,8 @@ MoveOutOfTheWay() {
 }
 
 ReleaseKeys() {
-    global Held
-    Held := {}
+    global Held, MsKeys
+    Held := {}, MsKeys := {}
     Send, {w up}{a up}{s up}{d up}{Space up}{RButton up}{LButton up}{Left up}{Right up}{Up up}{Down up}
 }
 
@@ -1551,7 +1629,7 @@ ReleaseKeys() {
 ; It also runs the screen checks, but only when they can finish before this wait ends
 ; (or when no key is held), so key timings stay exactly as written.
 Wait(ms) {
-    global stopRequested, paused, restartReq, running, CycleStart, FailsafeMin, ScanErrors, ShopNow, Collecting, CollectOn
+    global stopRequested, paused, restartReq, running, CycleStart, FailsafeMin, ScanErrors, ShopNow, Collecting, NowMode
     static MenuCheck := 0
     endT := A_TickCount + ms
     Loop
@@ -1571,14 +1649,14 @@ Wait(ms) {
                 throw "restart"
             }
             ; the crate menu open while collecting (it can come back after a biome): close it and start again
-            if (Collecting && !CollectOn)        ; "Collect blocks" was switched off just now
+            if (Collecting && ActMode() != NowMode)      ; a switch was flipped, or it is Hell now
                 throw "mode"
             if (running && !paused && !ShopNow && !Watching() && !stopRequested && !KeysHeld() && A_TickCount - MenuCheck > 3000) {
                 MenuCheck := A_TickCount
-                if (IsObject(ShopFindX()) || IsObject(PresMenu()))
+                if (IsObject(ShopFindX()) || IsObject(PresMenu()) || (NowMode != "place" && (IsObject(PlaceX()) || PlaceStop())) || MpExit())
                     throw "menu"
             }
-            if (running && !paused && !restartReq && !stopRequested && (ShopDue() || PresDue()))
+            if (running && !paused && !restartReq && !stopRequested && (ShopDue() || PresDue() || MpDue()))
                 throw "shop"
         }
         if (stopRequested)
@@ -1620,7 +1698,7 @@ RareScan() {
     found := RareStep(RarePend)
     if (!IsObject(found))
         return
-    if (found.block = LastRareKey && A_TickCount - LastRareTick < 30000)
+    if (SameFind(found.block, LastRareKey) && A_TickCount - LastRareTick < 30000)
         return
     LastRareKey := found.block
     LastRareTick := A_TickCount
@@ -2047,18 +2125,18 @@ BlockTable() {
     if (IsObject(T))
         return T
     T := []
-        src := "Imperial=1000000|Thermos=1000000|Encryption=1048576|Atonion=1111111|Helion=2500000|Purity=2500000|Ethereal=3000000|Puzzlar=3141592|Tesseract=3200000|Glitchnado=3303303|Borealis=3511000"
-        src .= "|Sovereign=4500000|Geode=4750000|Forsaken=4800000|Amorphalus=5000000|Voidrinyx=6666666|Vaporwave=8000000|Exagonios=9500000|Beyond=10000000|Firewall=10485760|Ignityx=10666000|Corrupt Drive=15404000"
-        src .= "|Whirlpool=20000000|Social=21000444|Wish=22222222|Glimmer=25000000|Missing=33700000|Quantumyx=50000000|Regalia=55000000|Expanse=75000000|VISUALISE=88000088|Mercury=100080000|Cyberspace=100663296"
-        src .= "|Amalgam=111333777|Jellyfish=112500000|Daydream=150000000|Desolate=200000000|World Gate=200000000|ANSWER=242424242|Primordial=250000000|Unbinilium=250120000|Terminus=299999999|V'galith=300000000"
-        src .= "|Haunt=311000000|Gaia=350000000|DOGE DANCE!!!=388883838|Wither=400000000|Ether=400000004|Prismatic=500000000|Chromanomaly=505404303|Complex Major=512512512|Unlock=625396204|Sacrinare=666666666"
-        src .= "|Caverna=750000000|Veyra=800000000|Onyx=850000000|E.O.K.=900000000|Cosana=999999999|Hypergiant=1000000000|Iris=1000000000|Galactic Rift=1000000007|Andromeda=1068470833|VIRTUE=1111111111|Thing=1234567890"
-        src .= "|Euphoria=1500000000|Grim=1750000000|Convergence=2000000000|Photolume=2299792458|Oracle=3333333333|Collapse=3500000000|Glacier=4000000000|Controller=4040404040|Event Horizon=6618618618"
-        src .= "|Zenith=19999999999"
+        src := "Entropy=500000|SNAKEBLOCK=505000|Temporal=525600|Relic=600000|Imperial=1000000|Thermos=1000000|Encryption=1048576|Atonion=1111111|Helion=2500000|Purity=2500000|Ethereal=3000000"
+        src .= "|Puzzlar=3141592|Tesseract=3200000|Glitchnado=3303303|Borealis=3511000|Sovereign=4500000|Geode=4750000|Forsaken=4800000|Amorphalus=5000000|Voidrinyx=6666666|Turnabout=7000000|Vaporwave=8000000"
+        src .= "|Exagonios=9500000|Beyond=10000000|Firewall=10485760|Ignityx=10666000|Hailstorm=15000000|Corrupt Drive=15404000|Whirlpool=20000000|Social=21000444|Wish=22222222|Glimmer=25000000|Moonlit=29530000"
+        src .= "|RELIX=33333333|Missing=33700000|Mycobloom=45454545|Quantumyx=50000000|Regalia=55000000|C0NSTRUCT=60060060|Expanse=75000000|VISUALISE=88000088|Divinity=90000000|Mercury=100080000|Cyberspace=100663296"
+        src .= "|Amalgam=111333777|Jellyfish=112500000|Daydream=150000000|Desolate=200000000|World Gate=200000000|ANSWER=242424242|Primordial=250000000|Unbinilium=250120000|Terminus=299999999|Haunt=311000000|Gaia=350000000"
+        src .= "|V'galith=370000000|DOGE DANCE!!!=388883838|Wither=400000000|Ether=400000004|Prismatic=500000000|Chromanomaly=605504403|Sacrinare=666666666|Complex Major=712712712|Unlock=725396204|Covenant=888888888|Veyra=950000000"
+        src .= "|Caverna=1000000000|Andromeda=1068470833|E.O.K.=1100000000|Onyx=1250000000|Celeste=1350000000|Iris=1515151515|Cosana=1999999999|Hypergiant=2000000000|Galactic Rift=2147483647|Thing=2345678901|Euphoria=3000000000"
+        src .= "|VIRTUE=3333333333|Grim=3666666666|Convergence=4000000000|Photolume=4299792458|ORBIT=4777447774|Oracle=5555555555|Collapse=6500000000|Glacier=7000000000|Controller=8080808080|Event Horizon=16618618618|Zenith=39999999999"
     for _, e in StrSplit(src, "|") {
         p := InStr(e, "=")
         nm := SubStr(e, 1, p - 1)
-        T.Push({name: nm, key: BlockKey(nm), n: SubStr(e, p + 1)})
+        T.Push({name: (nm = "RELIX") ? "RELIX " Chr(0x3A9) : nm, key: BlockKey(nm), n: SubStr(e, p + 1)})      ; (its name ends with an omega)
     }
     return T
 }
@@ -2082,6 +2160,8 @@ BlockLookup(raw) {
         mut := "Chromatic", mult := 25, s := SubStr(s, 10)
     else if (StrLen(s) > 8 && Lev(SubStr(s, 1, 8), "INVERTED") <= 2)
         mut := "Inverted", mult := 10, s := SubStr(s, 9)
+    if (RegExMatch(s, "^REIIX.{1,2}$"))                ; RELIX (omega): the omega is read as Q, n, O ...
+        s := "REIIX"
     if (s = "")
         return ""
     best := "", bd := 99, sec := 99
@@ -2121,7 +2201,7 @@ RareBracket(words, logFile := "") {
     if (!IsObject(words))
         return ""
     for _, wd in words {
-        if (NameMatch(wd.t, PlayerName) && (!IsObject(box) || wd.x > box.x))
+        if ((NameMatch(wd.t, PlayerName) || NameTail(wd.t, PlayerName)) && (!IsObject(box) || wd.x > box.x))
             box := wd
     }
     if (!IsObject(box) || box.h < 4)
@@ -2454,8 +2534,13 @@ RareNum(raw) {
 
 ; display name check that forgives a couple of OCR mistakes
 NameMatch(seen, mine) {
-    a := RegExReplace(Format("{:U}", seen), "[^A-Z0-9]")
-    b := RegExReplace(Format("{:U}", mine), "[^A-Z0-9]")
+    if (RegExMatch(mine, "[,;]")) {                    ; more than one name: display name and username
+        for _, one in StrSplit(mine, [",", ";"])
+            if (NameMatch(seen, one))
+                return true
+        return false
+    }
+    a := StrReplace(BlockKey(seen), "|"), b := StrReplace(BlockKey(mine), "|")      ; I l 1 | and O 0 look the same on screen
     if (a = "" || b = "")
         return false
     if (a = b || InStr(a, b) = 1)
@@ -2502,6 +2587,7 @@ OnRare(block, rarity, seenT := 0) {
     if (running)                     ; a rare block was found: start a new cycle (after its message is sent)
         restartReq := true, restartAt := 0
     lifeRares++
+    FindsAdd(block, rarity)
     DebugLog("rare find: " block " (" rarity ") - " note)
     try SaveStats()
     UpdateStatsUI()
@@ -2920,14 +3006,14 @@ CapturePng(x, y, w, h, file, scale := 1, contrast := false) {
     pBmp := 0
     DllCall("gdiplus\GdipCreateBitmapFromHBITMAP", "Ptr", hbm, "Ptr", 0, "Ptr*", pBmp)
     if (pBmp && contrast) {
-        pHc := (contrast = 2) ? BrightOnly(pBmp, dw, dh) : HighContrast(pBmp, dw, dh)
+        pHc := (contrast = 2) ? BrightOnly(pBmp, dw, dh) : HighContrast(pBmp, dw, dh, contrast = 3)
         if (pHc) {
             DllCall("gdiplus\GdipDisposeImage", "Ptr", pBmp)
             pBmp := pHc
         }
     }
     VarSetCapacity(clsid, 16, 0)
-    DllCall("ole32\CLSIDFromString", "WStr", "{557CF406-1A04-11D3-9A73-0000F81EF32E}", "Ptr", &clsid)
+    DllCall("ole32\CLSIDFromString", "WStr", "{557CF40" (SubStr(file, -3) = ".jpg" ? "1" : "6") "-1A04-11D3-9A73-0000F81EF32E}", "Ptr", &clsid)
     rc := pBmp ? DllCall("gdiplus\GdipSaveImageToFile", "Ptr", pBmp, "WStr", file, "Ptr", &clsid, "Ptr", 0) : -1
     if (pBmp)
         DllCall("gdiplus\GdipDisposeImage", "Ptr", pBmp)
@@ -2965,7 +3051,7 @@ BrightOnly(pSrc, w, h) {
     return pDst
 }
 
-HighContrast(pSrc, w, h) {
+HighContrast(pSrc, w, h, red := false) {
     pDst := 0, g := 0, ia := 0
     DllCall("gdiplus\GdipCreateBitmapFromScan0", "Int", w, "Int", h, "Int", 0, "Int", 0x26200A, "Ptr", 0, "Ptr*", pDst)
     if (!pDst)
@@ -2974,7 +3060,7 @@ HighContrast(pSrc, w, h) {
     DllCall("gdiplus\GdipCreateImageAttributes", "Ptr*", ia)
     ; 5 x 5 colour matrix (rows = input R, G, B, A, offset; columns = output R, G, B, A, unused)
     VarSetCapacity(cm, 100, 0)
-    k := [-1.2, -2.36, -0.44]
+    k := red ? [-1.5, 0, 0] : [-1.2, -2.36, -0.44]      ; red: white and gold letters both have full red
     Loop, 3
     {
         row := A_Index
@@ -2983,7 +3069,7 @@ HighContrast(pSrc, w, h) {
     }
     NumPut(1.0, cm, (3 * 5 + 3) * 4, "Float")
     Loop, 3
-        NumPut(3.8, cm, (4 * 5 + A_Index - 1) * 4, "Float")
+        NumPut(red ? 1.35 : 3.8, cm, (4 * 5 + A_Index - 1) * 4, "Float")
     DllCall("gdiplus\GdipSetImageAttributesColorMatrix", "Ptr", ia, "Int", 1, "Int", 1, "Ptr", &cm, "Ptr", 0, "Int", 0)
     DllCall("gdiplus\GdipDrawImageRectRectI", "Ptr", g, "Ptr", pSrc, "Int", 0, "Int", 0, "Int", w, "Int", h, "Int", 0, "Int", 0, "Int", w, "Int", h, "Int", 2, "Ptr", ia, "Ptr", 0, "Ptr", 0)
     DllCall("gdiplus\GdipDisposeImageAttributes", "Ptr", ia)
@@ -3011,6 +3097,7 @@ Ocr(file, ByRef words := "", ByRef good := false) {
         if (WinRtFactory("Windows.Graphics.Imaging.BitmapDecoder", "{438CCB26-BCEF-4E95-BAD6-23A822E58D01}", decStatics)
             && WinRtFactory("Windows.Media.Ocr.OcrEngine", "{5BFFA85A-3384-3540-9940-699120D428A8}", engStatics)) {
             DllCall(NumGet(NumGet(engStatics + 0) + 10 * A_PtrSize), "Ptr", engStatics, "Ptr*", engine)  ; TryCreateFromUserProfileLanguages
+            engine := OcrEnglish(engStatics, engine)
             ready := engine ? 1 : 0
         }
         if (engStatics)
@@ -3071,7 +3158,9 @@ Ocr(file, ByRef words := "", ByRef good := false) {
                 }
                 ObjRelease(line)
             }
-            good := true
+            good := true, text := LatinText(text)
+            for _, wd in words
+                wd.t := LatinText(wd.t)
         }
     }
     if (lines)
@@ -3190,8 +3279,8 @@ body.st-paused .logo img{animation-play-state:paused !important;}
 .wb:hover{background:#262c5c;color:#fff;}
 .wb.x:hover{background:#e0364c;color:#fff;}
 .nav{position:absolute;left:0;top:92px;width:178px;}
-.tab{position:relative;overflow:hidden;height:36px;line-height:36px;padding-left:54px;margin:0 0 3px 14px;width:152px;font-size:15.5px;color:#a3abd6;cursor:pointer;transition:color .15s;}
-.tab svg{position:absolute;left:19px;top:8px;}
+.tab{position:relative;overflow:hidden;height:33px;line-height:33px;padding-left:54px;margin:0 0 2px 14px;width:152px;font-size:15.5px;color:#a3abd6;cursor:pointer;transition:color .15s;}
+.tab svg{position:absolute;left:19px;top:6px;}
 .tab:hover{color:#fff;background:linear-gradient(-45deg,transparent 0,transparent 11px,#181d40 11.7px);}
 .tab.on{color:#0a0c1c;font-weight:700;background:linear-gradient(-45deg,transparent 0,transparent 11px,#ffffff 11.7px);}
 .page{display:none;position:absolute;left:196px;top:86px;width:664px;height:396px;}
@@ -3365,6 +3454,35 @@ part =
 .tb.off,.tb.off:hover{background:#262c5c;color:#7780b5;cursor:default;}
 .wb.q{font-size:18px;line-height:28px;font-weight:700;text-align:center;}
 .toast{right:264px;max-width:330px;z-index:30;}
+.ms .mt{position:absolute;left:18px;top:11px;font-size:16px;line-height:20px;font-weight:600;color:#fff;}
+.ms .md{position:absolute;left:18px;top:33px;width:480px;margin:0;line-height:17px;}
+.ms .mw{color:#ffc04d;}
+.ms .mtag{position:absolute;right:84px;top:11px;width:150px;text-align:right;font-size:12.5px;line-height:20px;color:#ffc04d;}
+.ms .sw{position:absolute;right:20px;top:10px;}
+.ms .seg{position:absolute;right:20px;top:74px;width:150px;height:28px;line-height:28px;margin:0;font-size:13px;}
+.ms .mz{position:absolute;right:20px;top:39px;width:150px;height:28px;}
+.ms .mz span{position:absolute;left:0;top:0;line-height:28px;font-size:12.5px;color:#a3abd6;}
+.ms .mz .inp{position:absolute;right:0;top:0;width:44px;height:28px;padding:0;text-align:center;}
+#bProg{right:84px;top:16px;width:110px;}
+.bstat{cursor:pointer;}
+.bstat:hover{background:linear-gradient(225deg,transparent 0,transparent 10px,#1f2550 10.7px);}
+.bstat .rf{font-size:13px;line-height:18px;color:#a3abd6;}
+.bstat .rf b{color:#ffd257;font-size:16px;}
+.bhint{font-size:12.5px;font-weight:400;color:#8790c2;margin-left:14px;}
+.bold{font-size:12.5px;font-weight:400;color:#7f8dff;margin-left:14px;cursor:pointer;}
+.bold:hover{color:#fff;}
+#finds{display:none;position:absolute;left:0;top:0;width:664px;height:396px;background:#0a0c1c;z-index:5;}
+#finds .fh{position:relative;height:44px;font-size:18px;font-weight:700;line-height:34px;}
+#fback{position:absolute;right:0;top:0;padding:6px 18px;font-size:14px;line-height:18px;}
+#flist{position:absolute;left:0;top:44px;width:664px;height:352px;overflow-y:auto;overflow-x:hidden;scrollbar-face-color:#3b4590;scrollbar-track-color:#141834;scrollbar-arrow-color:#a3abd6;scrollbar-shadow-color:#141834;scrollbar-highlight-color:#141834;scrollbar-3dlight-color:#141834;scrollbar-darkshadow-color:#141834;}
+#flist .none{color:#8790c2;font-size:14px;padding:16px 4px;}
+.fr{position:relative;height:36px;line-height:36px;margin:0 8px 4px 0;background:#141834;font-size:14.5px;}
+.fr b{position:absolute;left:14px;font-weight:600;color:#fff;}
+.fr b.inv{color:#c9a8ff;}
+.fr b.chr{color:#ff9fd0;}
+.fr i{position:absolute;left:290px;font-style:normal;color:#ffd257;}
+.fr u{position:absolute;right:14px;text-decoration:none;color:#a3abd6;}
+.small.good{color:#4ff0a8;}
 </style></head>
 <body scroll="no" class="fx1 st-stopped idle">
 <div id="panel">
@@ -3378,6 +3496,7 @@ part =
 <div class="tab" id="t1" data-click="1" onclick="tab(1)"><svg width="20" height="20" viewBox="0 0 20 20" focusable="false" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 1.5L18 6v8l-8 4.5L2 14V6z"/><path d="M2 6l8 4.5L18 6M10 10.5v8"/></svg>Home</div>
 <div class="tab" id="t2" data-click="1" onclick="tab(2)"><svg width="20" height="20" viewBox="0 0 20 20" focusable="false" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 14V9a6 6 0 0 1 12 0v5l1.5 1.5h-15z"/><path d="M8 18.5h4"/></svg>Alerts</div>
 <div class="tab" id="t3" data-click="1" onclick="tab(3)"><svg width="20" height="20" viewBox="0 0 20 20" focusable="false" fill="none" stroke="currentColor" stroke-width="2"><path d="M2.500 4h15v13h-15z"/><path d="M2.500 8h15M2.500 13h15M7 8v5M13 8v5"/></svg>Crates</div>
+<div class="tab" id="t11" data-click="1" onclick="tab(11)"><svg width="20" height="20" viewBox="0 0 20 20" focusable="false" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 18.500V2M5 3h10.500l-3 4 3 4H5"/></svg>Milestones</div>
 <div class="tab" id="t4" data-click="1" onclick="tab(4)"><svg width="20" height="20" viewBox="0 0 20 20" focusable="false" fill="none" stroke="currentColor" stroke-width="2"><path d="M16.500 7.500A7 7 0 1 0 17 11"/><path d="M17 3v5h-5"/></svg>Rejoin</div>
 <div class="tab" id="t5" data-click="1" onclick="tab(5)"><svg width="20" height="20" viewBox="0 0 20 20" focusable="false" fill="none" stroke="currentColor" stroke-width="2"><path d="M2.500 5h10v10h-10zM12.500 9l5-3v8l-5-3"/></svg>Clips</div>
 <div class="tab" id="t6" data-click="1" onclick="tab(6)"><svg width="20" height="20" viewBox="0 0 20 20" focusable="false" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 3.5h16v11h-9L4.500 18v-3.500H2z"/></svg>Webhook</div>
@@ -3392,6 +3511,10 @@ part =
 <img class="art" id="cbi" data-img="cube" alt="">
 <div class="tx"><div class="tl" style="margin:0 0 2px">Current biome</div><div class="cbn wait" id="cb">Waiting for a change</div><div class="cbt" id="cbt"></div></div>
 </div>
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
 <div class="pn tile" style="left:422px;top:0px;width:115px"><div class="num " id="cy">0</div><div class="tl">Cycles</div></div>
 <div class="pn tile" style="left:549px;top:0px;width:115px"><div class="num " id="sb">0</div><div class="tl">Biome changes</div></div>
 <div class="pn tile" style="left:422px;top:114px;width:115px"><div class="num " id="sr">0</div><div class="tl">Rare finds</div></div>
@@ -3427,16 +3550,46 @@ part =
 <div class="pn " style="left:0px;top:76px;width:664px;height:160px">
 <div class="h">Crates to buy</div>
 <div class="cchips" id="cbuy"></div>
-)
-    h .= part "`n"
-part =
-(LTrim Join`n %
 <div class="small">At every restock (XX:X0): checks all crates, buys these with gems, then claims workers.</div>
 </div>
 <div class="pn " style="left:0px;top:248px;width:664px;height:148px">
 <div class="row" style="height:24px;margin-bottom:12px"><span class="h" style="margin:0">Send every new worker to Discord, with a picture</span><div class="sw" id="swwmsg" data-click="1" onclick="shopFlip('msg')"><span class="kn"></span></div></div>
 <div class="fl">Ping me when the worker is</div>
 <div class="line" id="wping"></div>
+</div>
+</div>
+<div class="page" id="p11">
+<div class="pn ms" style="left:0px;top:0px;width:664px;height:62px">
+<div class="mtag">Jump 10K, 100K, 10M</div>
+<div class="mt">Jump whilst collecting</div>
+<div class="small md">Holds Space the whole time while collecting, placing blocks or dying in Hell.</div>
+<div class="sw" id="swm_jump" data-click="1" onclick="mileFlip(&quot;jump&quot;)"><span class="kn"></span></div>
+</div>
+<div class="pn ms" style="left:0px;top:71px;width:664px;height:62px">
+<div class="mtag">Walk 10M, 1B studs</div>
+<div class="mt">Walk studs whilst collecting</div>
+<div class="small md">Shuffles left and right very fast. Can't be on together with jumping.</div>
+<div class="sw" id="swm_studs" data-click="1" onclick="mileFlip(&quot;studs&quot;)"><span class="kn"></span></div>
+</div>
+<div class="pn ms" style="left:0px;top:142px;width:664px;height:112px">
+<div class="mtag">Place 5K, 100K blocks</div>
+<div class="mt">Place blocks</div>
+<div class="small md">Places your first inventory block and picks it up again. Replaces collecting.<br><span class="mw">Orrery is the best block for this. Enter its name into your inventory's search bar to allow the macro to place it.</span></div>
+<div class="mz"><span>Zoom in (0-12)</span><input class="inp" id="mzoom" type="text" onchange="setZoom()" onblur="setZoom()"></div><div class="seg" id="bPlace" data-click="1" onclick="placeTest()">Test</div>
+<div class="sw" id="swm_place" data-click="1" onclick="mileFlip(&quot;place&quot;)"><span class="kn"></span></div>
+</div>
+<div class="pn ms" style="left:0px;top:263px;width:664px;height:62px">
+<div class="mtag">Die 6,666,666 times</div>
+<div class="mt">Die in Hell</div>
+<div class="small md">In the Hell biome, walks to the bridge and holds A until the biome ends.</div>
+<div class="sw" id="swm_hell" data-click="1" onclick="mileFlip(&quot;hell&quot;)"><span class="kn"></span></div>
+</div>
+<div class="pn ms" style="left:0px;top:334px;width:664px;height:62px">
+<div class="mtag"></div>
+<div class="mt">Progress page on Discord</div>
+<div class="small md">Reads all your milestones every hour and shows the ones BMR works on.</div>
+<div class="seg" id="bProg" data-click="1" onclick="progNow()">Test report</div>
+<div class="sw" id="swm_prog" data-click="1" onclick="progFlip()"><span class="kn"></span></div>
 </div>
 </div>
 <div class="page" id="p4">
@@ -3463,6 +3616,10 @@ part =
 </div>
 <div class="pn " style="left:0px;top:124px;width:326px;height:272px">
 <div class="h">Clip hotkey</div>
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
 <div class="line"><input class="inp" id="clkey" type="text" placeholder="F8" style="width:150px" onchange="clipKey()" onblur="clipKey()"><div class="seg" id="bClKey" data-click="1" onclick="clipAct('ClipKey','Press your clip hotkey now')" style="margin-left:8px">Press it</div></div>
 <div class="h" style="margin-top:16px">Clips folder</div>
 <div class="line"><input class="inp" id="cldir" type="text" placeholder="Not found" style="width:200px" onchange="clipDir()" onblur="clipDir()"><div class="seg" id="bClDir" data-click="1" onclick="clipAct('ClipBrowse','')" style="margin-left:8px">Browse</div></div>
@@ -3488,11 +3645,11 @@ part =
 </div>
 <div class="pn " style="left:338px;top:144px;width:326px;height:252px">
 <div class="h">Rare finds</div>
-<div class="fl">Your Roblox display name</div>
-<input class="inp" id="pname" type="text" placeholder="Display name" oninput="nameChanged()" onkeyup="nameChanged()" onpaste="later(nameChanged)" oncut="later(nameChanged)">
-<div class="fl" style="margin-top:14px">Detect Minimum (1 in ...)</div>
+<div class="fl">Your Roblox display name, and username if different</div>
+<input class="inp" id="pname" type="text" placeholder="Melon, MelonKing65" oninput="nameChanged()" onkeyup="nameChanged()" onpaste="later(nameChanged)" oncut="later(nameChanged)">
+<div class="fl" style="margin-top:14px">Detect Minimum, for example 10m (empty = send all)</div>
 <input class="inp" id="dmin" type="text" placeholder="Send every rare find" onchange="setDmin()" onkeyup="later(setDminLater)" onpaste="later(setDminLater)" onblur="setDmin(true)">
-<div class="small">Finds more common than this are not sent. You can type 10m or 2.5b.</div>
+<div class="small" id="rarest"></div>
 </div>
 </div>
 <div class="page" id="p7">
@@ -3518,10 +3675,6 @@ part =
 </div>
 <div class="pn " style="left:0px;top:276px;width:326px;height:120px">
 <div class="h">Sample messages</div>
-)
-    h .= part "`n"
-part =
-(LTrim Join`n %
 <div class="line"><div class="seg first" id="bTestR" data-click="1" onclick="testRare()">Rare find</div><div class="seg" id="bTestC" data-click="1" onclick="testCrate()">Rare crate</div><div class="seg" id="bTestW" data-click="1" onclick="testWorker()">Worker</div></div>
 <div class="res" id="res"></div>
 </div>
@@ -3536,16 +3689,21 @@ part =
 <div class="pn tile" style="left:319px;top:0px;width:107px"><div class="num cnt" id="lrb">0</div><div class="tl">Rare blocks</div></div>
 <div class="pn tile" style="left:438px;top:0px;width:107px"><div class="num cnt" id="lk">0</div><div class="tl">Rare crates</div></div>
 <div class="pn tile" style="left:557px;top:0px;width:107px"><div class="num cnt" id="lbo">0</div><div class="tl">Crates bought</div></div>
-<div class="h" style="position:absolute;left:0;top:124px">Biomes found: <span class="cnt" id="btot">0</span></div>
+<div class="h" style="position:absolute;left:0;top:124px">Biomes found: <span class="cnt" id="btot">0</span><span class="bhint">Click a biome for its rare blocks</span><span class="bold" id="bold" data-click="1" onclick="findsOpen(&quot;?&quot;)"></span></div>
 <div style="position:absolute;left:0;top:154px;width:664px">
-<div class="bstat" style="left:0px"><img data-img="arctic" alt=""><div class="n" data-k="kArctic" data-t="Arctic"></div><div class="c cnt" id="bc_arctic">0</div><div class="bar"><b id="bb_arctic" style="background:#7dd3fc"></b></div></div>
-<div class="bstat" style="left:96px"><img data-img="overworld" alt=""><div class="n" data-k="kOverworld" data-t="Overworld"></div><div class="c cnt" id="bc_overworld">0</div><div class="bar"><b id="bb_overworld" style="background:#4ccf43"></b></div></div>
-<div class="bstat" style="left:192px"><img data-img="void" alt=""><div class="n" data-k="kVoid" data-t="Void"></div><div class="c cnt" id="bc_void">0</div><div class="bar"><b id="bb_void" style="background:#a678ff"></b></div></div>
-<div class="bstat" style="left:288px"><img data-img="hell" alt=""><div class="n" data-k="kHell" data-t="Hell"></div><div class="c cnt" id="bc_hell">0</div><div class="bar"><b id="bb_hell" style="background:#ff7a1a"></b></div></div>
-<div class="bstat" style="left:384px"><img data-img="heaven" alt=""><div class="n" data-k="kHeaven" data-t="Heaven"></div><div class="c cnt" id="bc_heaven">0</div><div class="bar"><b id="bb_heaven" style="background:#fff7a8"></b></div></div>
-<div class="bstat" style="left:480px"><img data-img="glitch" alt=""><div class="n" data-k="kGlitch" data-t="Glitch"></div><div class="c cnt" id="bc_glitch">0</div><div class="bar"><b id="bb_glitch" style="background:#8fe9ff"></b></div></div>
-<div class="bstat" style="left:576px"><img data-img="golden" alt=""><div class="n" data-k="kGolden" data-t="Golden"></div><div class="c cnt" id="bc_golden">0</div><div class="bar"><b id="bb_golden" style="background:#ffd700"></b></div></div>
+<div class="bstat" id="bs_arctic" data-click="1" onclick="findsOpen(&quot;arctic&quot;)" style="left:0px"><img data-img="arctic" alt=""><div class="n" data-k="kArctic" data-t="Arctic"></div><div class="c cnt" id="bc_arctic">0</div><div class="rf"><b class="cnt" id="br_arctic">0</b> rare</div><div class="bar"><b id="bb_arctic" style="background:#7dd3fc"></b></div></div>
+<div class="bstat" id="bs_overworld" data-click="1" onclick="findsOpen(&quot;overworld&quot;)" style="left:96px"><img data-img="overworld" alt=""><div class="n" data-k="kOverworld" data-t="Overworld"></div><div class="c cnt" id="bc_overworld">0</div><div class="rf"><b class="cnt" id="br_overworld">0</b> rare</div><div class="bar"><b id="bb_overworld" style="background:#4ccf43"></b></div></div>
+<div class="bstat" id="bs_void" data-click="1" onclick="findsOpen(&quot;void&quot;)" style="left:192px"><img data-img="void" alt=""><div class="n" data-k="kVoid" data-t="Void"></div><div class="c cnt" id="bc_void">0</div><div class="rf"><b class="cnt" id="br_void">0</b> rare</div><div class="bar"><b id="bb_void" style="background:#a678ff"></b></div></div>
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
+<div class="bstat" id="bs_hell" data-click="1" onclick="findsOpen(&quot;hell&quot;)" style="left:288px"><img data-img="hell" alt=""><div class="n" data-k="kHell" data-t="Hell"></div><div class="c cnt" id="bc_hell">0</div><div class="rf"><b class="cnt" id="br_hell">0</b> rare</div><div class="bar"><b id="bb_hell" style="background:#ff7a1a"></b></div></div>
+<div class="bstat" id="bs_heaven" data-click="1" onclick="findsOpen(&quot;heaven&quot;)" style="left:384px"><img data-img="heaven" alt=""><div class="n" data-k="kHeaven" data-t="Heaven"></div><div class="c cnt" id="bc_heaven">0</div><div class="rf"><b class="cnt" id="br_heaven">0</b> rare</div><div class="bar"><b id="bb_heaven" style="background:#fff7a8"></b></div></div>
+<div class="bstat" id="bs_glitch" data-click="1" onclick="findsOpen(&quot;glitch&quot;)" style="left:480px"><img data-img="glitch" alt=""><div class="n" data-k="kGlitch" data-t="Glitch"></div><div class="c cnt" id="bc_glitch">0</div><div class="rf"><b class="cnt" id="br_glitch">0</b> rare</div><div class="bar"><b id="bb_glitch" style="background:#8fe9ff"></b></div></div>
+<div class="bstat" id="bs_golden" data-click="1" onclick="findsOpen(&quot;golden&quot;)" style="left:576px"><img data-img="golden" alt=""><div class="n" data-k="kGolden" data-t="Golden"></div><div class="c cnt" id="bc_golden">0</div><div class="rf"><b class="cnt" id="br_golden">0</b> rare</div><div class="bar"><b id="bb_golden" style="background:#ffd700"></b></div></div>
 </div>
+<div id="finds"><div class="fh"><span id="ftitle"></span><span class="copy" id="fback" data-click="1" onclick="findsClose()">Back</span></div><div id="flist"></div></div>
 </div>
 <div class="page" id="p9">
 <div class="pn " style="left:0px;top:0px;width:326px;height:240px">
@@ -3580,10 +3738,6 @@ part =
 </div>
 <div class="dock">
 <div class="btn go" id="bStart" data-click="1" onclick="press('start')" style="left:34px;top:17px;width:188px"><svg class="ic" width="12" height="14" focusable="false"><path d="M0 0l12 7-12 7z" fill="currentColor"/></svg>Start<span class="k" id="k1">F1</span></div>
-)
-    h .= part "`n"
-part =
-(LTrim Join`n %
 <div class="btn pa off" id="bPause" data-click="1" onclick="press('pause')" style="left:232px;top:17px;width:156px"><svg class="ic" width="11" height="13" focusable="false"><path d="M0 0h4v13H0zM7 0h4v13H7z" fill="currentColor"/></svg><span id="bPauseT">Pause</span><span class="k" id="k2">F2</span></div>
 <div class="btn sp off" id="bStop" data-click="1" onclick="press('stop')" style="left:398px;top:17px;width:140px"><svg class="ic" width="12" height="12" focusable="false"><path d="M0 0h12v12H0z" fill="currentColor"/></svg>Stop<span class="k" id="k3">F3</span></div>
 <div class="dockr"><div class="big" id="rt">00:00:00</div><div class="small">Running time</div></div>
@@ -3591,6 +3745,10 @@ part =
 <div class="toast" id="toast"></div>
 <svg class="edge" width="880" height="572" focusable="false"><polygon class="ln" stroke="#2f3772" points="2,34 34,2 316,2 338,24 852,24 878,50 878,538 846,570 26,570 2,546"/><path class="ln a" d="M2 120V34L34 2H316L338 24H470M878 450V538L846 570H730"/></svg>
 <div id="tour"><div class="tdim" id="td1"></div><div class="tdim" id="td2"></div><div class="tdim" id="td3"></div><div class="tdim" id="td4"></div><div id="tblock"></div><div id="tring"></div>
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
 <div id="tcard"><div id="tlive">You can use the lit up part now</div><div id="tchap"></div><div id="tbody"></div><div class="tprog"><div id="tbar"></div></div><div class="tfoot"><span class="lk" id="tclose" data-click="1" onclick="tourEnd()">Close</span><span class="lk" id="tskipt" data-click="1" onclick="tourSkipTab()">Skip this tab</span><span class="sp1"></span><div class="tb" id="tback" data-click="1" onclick="tourBack()">Back</div><div class="tb pr" id="tnext" data-click="1" onclick="tourNext()">Next</div></div></div></div>
 </div>
 <script>
@@ -3600,7 +3758,7 @@ var MSGS = [['msg_biome','Message when a biome spawns'],['msg_rareblock','Messag
 var BKEYS = ['arctic','overworld','void','hell','heaven','glitch','golden'];
 var BNAMES = {arctic:'Arctic',overworld:'Overworld',void:'Void',hell:'Hell',heaven:'Heaven',glitch:'Glitch',golden:'Golden'};
 var BCOL = {arctic:'#7dd3fc',overworld:'#22c55e',void:'#a78bfa',hell:'#f97316',heaven:'#ffffff',glitch:'#00ffff',golden:'#ffd700'};
-var TITLES = ['', 'Home', 'Alerts', 'Crates', 'Rejoin', 'Clips', 'Webhook', 'Tests', 'Stats', 'Setup', 'Credits'];
+var TITLES = ['', 'Home', 'Alerts', 'Crates', 'Rejoin', 'Clips', 'Webhook', 'Tests', 'Stats', 'Setup', 'Credits', 'Milestones'];
 var IMG = {};
 var SES = {b: 0, r: 0, c: 0, last: ''};
 var FXTXT = ['Low: no animations. Lightest on your PC.', 'Balanced: smooth effects without background particles.', 'Max: particles and flowing colours (only while your mouse is over the window).'];
@@ -3652,8 +3810,9 @@ function fit() {}
 function tab(n) {
   if (n == S.tab) { return; }
   S.tab = n;
-  for (var i = 1; i <= 10; i++) { cls($('t' + i), 'on', i == n); cls($('p' + i), 'on', i == n); }
+  for (var i = 1; i <= 11; i++) { cls($('t' + i), 'on', i == n); cls($('p' + i), 'on', i == n); }
   txt($('ptitle'), TITLES[n]);
+  findsClose();
   if (n == 8) { countUp(); }
 }
 function setImg(name, data) {
@@ -3693,10 +3852,6 @@ function fxSize() {
   if (w != FX.w || h != FX.h) { FX.w = w; FX.h = h; FX.cv.width = w; FX.cv.height = h; }
 }
 function mkP() {
-)
-    h .= part "`n"
-part =
-(LTrim Join`n %
   return {x: rnd(0, FX.w), y: rnd(0, FX.h), vx: rnd(-0.22, 0.22), vy: rnd(-0.38, -0.06), r: rnd(0.8, 2.3), t: rnd(0, 6.28), c: FX.pal[Math.floor(Math.random() * FX.pal.length)]};
 }
 function setFx(n, save) {
@@ -3724,6 +3879,10 @@ function fxTick() {
   FX.last = t;
   fxDraw();
 }
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
 function fxDraw() {
   fxSize();
   var c = FX.cx, w = FX.w, h = FX.h, ps = (FX.lvl == 2 && FX.hot) ? FX.ps : [], i, p, dx, dy, d2, d, f, a;
@@ -3841,7 +4000,34 @@ function setStats(d) {
   for (i = 0; i < BKEYS.length; i++) { top = Math.max(top, d.b[BKEYS[i]] || 0); }
   for (i = 0; i < BKEYS.length; i++) { put('bc_' + BKEYS[i], d.b[BKEYS[i]] || 0); $('bb_' + BKEYS[i]).style.width = Math.round(100 * (d.b[BKEYS[i]] || 0) / top) + '%'; }
   put('btot', d.total);
+  var f = d.f || {}, ord = BORD.slice(0);
+  for (i = 0; i < ord.length; i++) { put('br_' + ord[i], f[ord[i]] || 0); }
+  ord.sort(function (a, b) { return ((d.b[b] || 0) - (d.b[a] || 0)) || (BORD.indexOf(a) - BORD.indexOf(b)); });
+  for (i = 0; i < ord.length; i++) { $('bs_' + ord[i]).style.left = (i * 96) + 'px'; }
+  $('bold').style.display = f['?'] ? '' : 'none'; txt($('bold'), (f['?'] || 0) + ' older finds without a biome');
+  if (FN.k && FN.on) { findsOpen(FN.k); }
 }
+var BORD = ['overworld', 'arctic', 'heaven', 'void', 'hell', 'glitch', 'golden'], FN = {k: '', on: false};
+var MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+function findsOpen(k) {
+  var L = [], i, h, d, q, box = $('flist'), n = k == '?' ? 'Older finds, biome not saved' : 'Rare blocks found in ' + BNAMES[k];
+  try { L = JSON.parse(A().GetFinds(k) || '[]'); } catch (e) {}
+  FN.k = k; FN.on = true;
+  txt($('ftitle'), n + ' (' + L.length + ')'); $('ftitle').style.color = BCOL[k] || '#fff';
+  box.innerHTML = L.length ? '' : '<div class="none">Nothing yet. New finds in this biome show up here.</div>';
+  for (i = 0; i < L.length; i++) {
+    q = L[i]; d = document.createElement('div'); d.className = 'fr';
+    h = q[0];
+    d.innerHTML = '<b></b><i></i><u></u>';
+    txt(d.childNodes[0], q[1]); txt(d.childNodes[1], q[2]);
+    txt(d.childNodes[2], parseInt(h.substr(6, 2), 10) + ' ' + MON[parseInt(h.substr(4, 2), 10) - 1] + ' ' + h.substr(0, 4) + ', ' + h.substr(8, 2) + ':' + h.substr(10, 2));
+    if (/^Chromatic/.test(q[1])) { cls(d.childNodes[0], 'chr', true); }
+    if (/^Inverted/.test(q[1])) { cls(d.childNodes[0], 'inv', true); }
+    box.appendChild(d);
+  }
+  box.scrollTop = 0; $('finds').style.display = 'block';
+}
+function findsClose() { FN.on = false; $('finds').style.display = 'none'; }
 function swHtml(k) {
   return '<div class="sw" data-click="1" id="sw_' + k + '" onclick="flip(\'' + k + '\')"><span class="kn"></span></div>';
 }
@@ -3852,6 +4038,10 @@ function buildRows(id, master, list) {
   }
   $(id).innerHTML = h;
 }
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
 function buildChips() {
   var h = '';
   for (var i = 0; i < BKEYS.length; i++) {
@@ -3871,10 +4061,6 @@ function bflip(k) {
   S.bping[k] = S.bping[k] ? 0 : 1;
   try { A().SetBPing(k, S.bping[k]); } catch (e) {}
   paintChips();
-)
-    h .= part "`n"
-part =
-(LTrim Join`n %
   if (S.bping[k]) { burst($('bp_' + k), 12, ['255,255,255', '154,215,255']); }
 }
 var CRATES = [['Common','#e8c4b4'],['Uncommon','#8fe07a'],['Rare','#6aa8ff'],['Epic','#ff7bf5'],['Legendary','#ffc24a'],['Mythical','#ff6a6a']];
@@ -3898,6 +4084,33 @@ function watchFlip(k) {
   try { A().SetWatch(k, S.watch[k]); } catch (e) {}
   paintWatch();
 }
+function paintMile() {
+  var m = S.mile, k;
+  for (k in m) { cls($('swm_' + k), 'on', m[k]); }
+  cls($('swm_jump'), 'dim', m.studs); cls($('swm_studs'), 'dim', m.jump);
+  cls($('rswcol'), 'dim', m.place);
+}
+function mileFlip(k) {
+  var r = '', v = S.mile[k] ? 0 : 1;
+  try { r = A().SetMile(k, v); } catch (e) {}
+  if (r) { toast(r, 1); return; }
+  S.mile[k] = v; paintMile();
+  if (k == 'place' && v) { toast('Placing blocks replaces collecting'); }
+}
+function progFlip() { S.prog = S.prog ? 0 : 1; cls($('swm_prog'), 'on', S.prog); try { A().SetProg(S.prog); } catch (e) {} }
+function progNow() {
+  var r = '';
+  saveHook();
+  try { r = A().ProgNow(); } catch (e) {}
+  toast(r ? r : 'Reading your milestones: switch to Roblox now', !!r);
+}
+function setZoom() { var r = ''; try { r = A().SetZoom($('mzoom').value); } catch (e) {} if (r !== '' && r !== undefined) { $('mzoom').value = r; } }
+function placeTest() {
+  setZoom();
+  var r = '';
+  try { r = A().PlaceTest(); } catch (e) {}
+  toast(r ? r : 'Place test: switch to Roblox now', !!r);
+}
 function tripFlip() {
   var k, any = 0;
   shopFlip('auto');
@@ -3907,6 +4120,10 @@ function tripFlip() {
 function setWatchLine(t) {
   if (S.wl === t) { return; }
   S.wl = t; txt($('wline'), t); cls($('wline'), 'warn', /can't|must/i.test(t));
+}
+function setRareLine(t) {
+  if (S.rl === t) { return; }
+  S.rl = t; txt($('rarest'), t || 'Ready: BMR will notice your rare finds.'); cls($('rarest'), 'warn', !!t); cls($('rarest'), 'good', !t);
 }
 function backTest() {
   var r = '';
@@ -3997,6 +4214,10 @@ function fmtDur(s) {
   function p(n) { return n < 10 ? '0' + n : '' + n; }
   return h ? h + 'h ' + p(m) + 'm ' + p(x) + 's' : (m ? m + 'm ' + p(x) + 's' : x + 's');
 }
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
 function tickBiome() { if (CB.since) { txt($('cbt'), 'for ' + fmtDur(Math.max(0, Math.floor(now() / 1000 - CB.since)))); } }
 function setBiome(k, name, since) {
   var el = $('cb');
@@ -4041,10 +4262,6 @@ function flipCap() {
 var nameTimer = null;
 function nameChanged() {
   if (nameTimer) { clearTimeout(nameTimer); }
-)
-    h .= part "`n"
-part =
-(LTrim Join`n %
   nameTimer = setTimeout(function () { try { A().SetPlayer($('pname').value); } catch (e) {} }, 300);
 }
 var camTimer = null;
@@ -4152,6 +4369,10 @@ function shopTest() {
 function crateWatch() { saveHook(); try { A().CrateWatch(); } catch (e) {} }
 function rareWatch() { saveHook(); try { A().SetPlayer($('pname').value); A().RareWatch(); } catch (e) {} }
 function testCrate() { sending('Sending...'); saveHook(); try { A().TestCrate(); } catch (e) {} }
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
 function testWorker() { sending('Sending...'); saveHook(); try { A().TestWorker(); } catch (e) {} }
 function testRare() { sending('Reading the screen...'); saveHook(); try { A().SetPlayer($('pname').value); A().TestRare(); } catch (e) {} }
 function crateFound(rar) { SES.c += 1; ses(); toast(rar + ' crate in the shop'); }
@@ -4169,7 +4390,7 @@ function toast(m, bad) {
   if (/^Rare block test running/.test(m)) { watchStart('bWatchR', 'Reading'); }
   if (/^Crate test running/.test(m)) { watchStart('bWatchC', 'Reading'); }
   if (/test/i.test(m) && !/Test message sent|switch to Roblox/.test(m)) { txt($('sttxt'), m); }
-  if (!/saved$|Copied|^(Camera|Walk|Shop|Join|Background) test: switch|Test message sent/.test(m)) { feed(m, bad); }
+  if (!/saved$|Copied|^(Camera|Walk|Shop|Join|Place|Background) test: switch|Test message sent/.test(m)) { feed(m, bad); }
   var t = $('toast'); txt(t, m); cls(t, 'bad', !!bad); cls(t, 'show', true);
   if (toastTimer) { clearTimeout(toastTimer); }
   toastTimer = setTimeout(function () { cls(t, 'show', false); }, 2600);
@@ -4180,10 +4401,6 @@ document.onmousedown = function (e) {
   e = e || window.event;
   if (e.button !== 0) { return; }
   var t = e.target || e.srcElement;
-)
-    h .= part "`n"
-part =
-(LTrim Join`n %
   while (t && t.nodeType == 1) {
     if (t.getAttribute('data-click') !== null) {
       if (has(t, 'btn') || has(t, 'tab') || has(t, 'seg') || has(t, 'wb') || has(t, 'copy')) { if (!has(t, 'off')) { ripple(t, e); } }
@@ -4230,7 +4447,7 @@ function boot(json) {
   buildRows('msgRows', 'msgs_master', MSGS);
   buildChips();
   S.shop = d.shop; buildShop();
-  clipState(d.clip); S.watch = d.watch; paintWatch();
+  clipState(d.clip); S.watch = d.watch; paintWatch(); $('mzoom').value = d.mile.zoom; delete d.mile.zoom; S.mile = d.mile; paintMile(); S.prog = d.prog; cls($('swm_prog'), 'on', S.prog);
   S.rej = d.rejoin; $('rjlink').value = d.rejoin.link || ''; paintRej(d.rejoin.txt);
   $('feed').innerHTML = '<div class="none">Nothing yet. Press Start, then switch to Roblox.</div>';
   renderSw();
@@ -4263,17 +4480,20 @@ var TOUR = [
  {t: 1, r: [422, 228, 242, 168], P: 1, live: 1, h: 'What BMR should do', b: tl(['Collect blocks', 'Collects the blocks for you. Turn it off and BMR only watches for biomes and rare finds, even with another window over Roblox.']) + tl(['Crate shop trips', 'Goes to the crate shop at every restock. You pick the crates in the Crates tab.']) + tl(['Santa\'s presents', 'Fetches the free present whenever it is ready and shows the reward on Discord.']) + tl(['Stay connected', 'Only used while collecting is off. Stops Roblox from kicking you for doing nothing.'])},
  {t: 1, r: [20, 494, 832, 72], h: 'Start, Pause and Stop', b: '<p>Open Roblox first, then press Start. These keys also work while you are in the game:</p>' + '<p><span class="k">F1</span> &nbsp;Start<br><span class="k">F2</span> &nbsp;Pause or resume<br><span class="k">F3</span> &nbsp;Stop</p>' + '<p>Don\'t use your mouse or keyboard while BMR is collecting.</p>'},
  {t: 2, r: [0, 0, 326, 222], P: 1, live: 1, h: 'Pings', b: '<p>A ping is a Discord message that mentions you, so your phone or PC makes a sound.</p><p>The top switch turns all pings on or off. The ones below choose what pings you: rare blocks, biomes, crate shop restocks and rare crates.</p>', n: 'Everything here starts switched off. Turn on what you want to hear about.'},
- {t: 2, r: [338, 0, 326, 222], P: 1, live: 1, h: 'Messages', b: '<p>Messages are quiet: they show up in your Discord channel without mentioning you.</p><p>The top switch turns them all on or off. Below it you choose what gets a message: biomes and rare blocks.</p><p>BMR always sends a message when it starts, pauses and stops.</p>'},
- {t: 2, r: [0, 234, 664, 162], P: 1, live: 1, h: 'Biomes that ping you', w: 520, b: '<p>Click a biome to turn its ping on or off. This only works when Pings and "Notify when a biome spawns" are both on.</p><p><b>Reset biome tracking</b> makes BMR forget the current biome and look again. Use it if the wrong biome is shown.</p>'},
- {t: 3, r: [0, 0, 664, 236], P: 1, live: 1, h: 'Buying crates', w: 674, b: '<p>Turn on the switch and click every crate type you want. The shop restocks every 10 minutes (12:00, 12:10, 12:20...). BMR then walks there, checks all six crates, buys the ones you picked and claims finished workers.</p><p>It only spends gems, never Robux.</p>'},
- {t: 3, r: [0, 248, 664, 148], P: 1, live: 1, h: 'New workers', w: 560, b: '<p>With this switch on, every worker you claim is sent to Discord with a picture.</p><p>Below it, choose which worker rarities should also ping you.</p>'},
- {t: 4, r: [0, 0, 664, 64], P: 1, live: 1, h: 'Rejoining', w: 560, b: '<p>If Roblox closes or disconnects during a run, BMR can join your server again by itself and carry on. Turn it on here.</p><p>It also needs a link to your server, which is on the next page.</p>'},
- {t: 4, r: [0, 76, 664, 176], P: 1, live: 1, h: 'Server link', w: 674, b: '<p>To get your link: on the Roblox website, open the game\'s page, go to <b>Servers</b>, find your private server and copy its share link. Paste it in the box.</p><p><b>Join now to test</b> leaves your current game and joins with the link.</p>'},
- {t: 4, r: [0, 264, 664, 132], P: 1, live: 1, h: 'Disconnect ping', w: 520, b: '<p>Turn this on to be mentioned in Discord when you get disconnected. The message says why, with a picture.</p><p>BMR won\'t rejoin if you started playing on another device, so it never kicks you out there.</p>'},
 )
     h .= part "`n"
 part =
 (LTrim Join`n %
+ {t: 2, r: [338, 0, 326, 222], P: 1, live: 1, h: 'Messages', b: '<p>Messages are quiet: they show up in your Discord channel without mentioning you.</p><p>The top switch turns them all on or off. Below it you choose what gets a message: biomes and rare blocks.</p><p>Rare block messages start switched on for new users. BMR always sends a message when it starts, pauses and stops.</p>'},
+ {t: 2, r: [0, 234, 664, 162], P: 1, live: 1, h: 'Biomes that ping you', w: 520, b: '<p>Click a biome to turn its ping on or off. This only works when Pings and "Notify when a biome spawns" are both on.</p><p><b>Reset biome tracking</b> makes BMR forget the current biome and look again. Use it if the wrong biome is shown.</p>'},
+ {t: 3, r: [0, 0, 664, 236], P: 1, live: 1, h: 'Buying crates', w: 674, b: '<p>Turn on the switch and click every crate type you want. The shop restocks every 10 minutes (12:00, 12:10, 12:20...). BMR then walks there, checks all six crates, buys the ones you picked and claims finished workers.</p><p>It only spends gems, never Robux.</p>'},
+ {t: 3, r: [0, 248, 664, 148], P: 1, live: 1, h: 'New workers', w: 560, b: '<p>With this switch on, every worker you claim is sent to Discord with a picture.</p><p>Below it, choose which worker rarities should also ping you.</p>'},
+ {t: 11, r: [0, 0, 664, 133], P: 1, live: 1, h: 'Milestones: jump and walk', w: 674, b: '<p>These switches work on the long milestone quests while BMR runs.</p>' + tl(['Jump whilst collecting', 'Holds Space, so you keep jumping while BMR collects.']) + tl(['Walk studs whilst collecting', 'Tiny, fast steps left and right, so you stay in place. Only one of these two can be on.'])},
+ {t: 11, r: [0, 152, 664, 173], P: 1, live: 1, h: 'Milestones: place and die', w: 674, b: tl(['Place blocks', 'Places and picks up your first inventory block. Search for Orrery first.']) + tl(['Die in Hell', 'Keeps falling off the bridge during Hell.'])},
+ {t: 11, r: [0, 334, 664, 62], P: 1, live: 1, h: 'Milestones: progress page', w: 560, b: '<p>Every hour BMR opens Quests, reads your milestones and sends a picture to Discord. It shows a progress bar for each one BMR works on, what you gained and about how long it will take.</p><p><b>Test report</b> does it straight away.</p>'},
+ {t: 4, r: [0, 0, 664, 64], P: 1, live: 1, h: 'Rejoining', w: 560, b: '<p>If Roblox closes or disconnects during a run, BMR can join your server again by itself and carry on. Turn it on here.</p><p>It also needs a link to your server, which is on the next page.</p>'},
+ {t: 4, r: [0, 76, 664, 176], P: 1, live: 1, h: 'Server link', w: 674, b: '<p>To get your link: on the Roblox website, open the game\'s page, go to <b>Servers</b>, find your private server and copy its share link. Paste it in the box.</p><p><b>Join now to test</b> leaves your current game and joins with the link.</p>'},
+ {t: 4, r: [0, 264, 664, 132], P: 1, live: 1, h: 'Disconnect ping', w: 520, b: '<p>Turn this on to be mentioned in Discord when you get disconnected. The message says why, with a picture.</p><p>BMR won\'t rejoin if you started playing on another device, so it never kicks you out there.</p>'},
  {t: 5, r: [0, 0, 664, 112], P: 1, live: 1, h: 'Clips of rare finds', w: 560, b: '<p>BMR can save a video of every rare find and put it in the Discord message. You need <b>Medal</b> or <b>OBS</b>, two free recording programs. Pick the one you use, or leave this off.</p><p>Clips are 15 seconds long, or 25 seconds for finds of 1 in 1 billion or rarer.</p>'},
  {t: 5, r: [0, 124, 326, 272], P: 1, h: 'Clip settings', b: tl(['Clip hotkey', 'The key that saves a clip in Medal or OBS. It must be the same key in both places.']) + tl(['Clips folder', 'Where your clips are saved. BMR usually finds it by itself.']) + tl(['Test clip', 'Makes a clip now, to check that it all works.'])},
  {t: 5, r: [338, 124, 326, 272], P: 1, h: 'Setup steps', b: '<p>Once you pick Medal or OBS, the exact steps for that program show up here. Follow them from top to bottom, then press <b>Test clip</b>.</p>'},
@@ -4282,24 +4502,24 @@ part =
  {t: 6, h: 'Step 2: make the webhook', w: 600, pic: 'gear', b: tol(['Your new server already has a text channel called <b>#general</b>. You can use that one.', 'Click your server\'s name at the top left, then <b>Server Settings</b>.', 'Click <b>Integrations</b> on the left.', 'Click <b>Create Webhook</b>. If you see "Webhooks" instead, click that, then <b>New Webhook</b>.', 'Click the new webhook and check that the channel is the one you want.', 'Click <b>Copy Webhook URL</b>. The address is now copied.'])},
  {t: 6, r: [0, 0, 664, 132], P: 1, live: 1, h: 'Step 3: paste it here', w: 600, b: '<p>Click the box above and press <b>Ctrl + V</b>. It should start with https://discord.com/api/webhooks/. You can do it right now. It saves by itself.</p><p>The line under the box shows whether the last message was sent.</p>', n: 'Never share this address. Anyone who has it can post in your channel.'},
  {t: 6, r: [0, 144, 326, 252], P: 1, live: 1, h: 'Who to mention', b: '<p>Pings need your Discord ID, which is a long number:</p>' + tol(['In Discord, click the gear next to your name at the bottom left, open <b>Advanced</b> and turn on <b>Developer Mode</b>.', 'Right-click your own name in your server and click <b>Copy User ID</b>.', 'Paste it in the box.']) + '<p>Pick <b>Role</b> to mention a group with a role ID instead.</p><p>Then press <b>Send test message</b> and look in Discord.</p>'},
- {t: 6, r: [338, 144, 326, 108], P: 1, live: 1, h: 'Your display name', b: '<p>Type your name here so BMR knows which rare finds are yours.</p><p>Your display name is the big name on your Roblox profile. The one under it with the @ is your username, and that one doesn\'t work here.</p>', n: 'Make sure that the username entered is your Roblox DISPLAY name, as that is what rare finds announce your blocks with.'},
+ {t: 6, r: [338, 144, 326, 108], P: 1, live: 1, h: 'Your display name', b: '<p>Type your name here so BMR knows which rare finds are yours.</p><p>Your display name is the big name on your Roblox profile. The one under it with the @ is your username. If they are different, type both with a comma in between.</p>', n: 'Make sure your Roblox DISPLAY name is in here, as that is what rare finds announce your blocks with. The line below says if anything is missing.'},
  {t: 6, r: [338, 256, 326, 140], P: 1, live: 1, h: 'Detect Minimum', b: '<p>Only get messages for finds that are at least this rare. Type <b>10m</b> to skip everything more common than 1 in 10,000,000.</p><p>Leave it empty to get every rare find.</p>'},
  {t: 7, r: [0, 0, 326, 128], P: 1, h: 'Test: screen reading', b: '<p>The Tests tab checks that BMR can see your game. Nothing here buys anything.</p>' + tl(['Normal', 'Reads the biome, weather, time, luck and your inventory number.']) + tl(['Tabbed out', 'The same, but with another window over Roblox.'])},
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
  {t: 7, r: [338, 0, 326, 128], P: 1, h: 'Test: rare blocks', b: '<p>Play a video of a rare find in fullscreen and press this button or <span class="k">F4</span>. BMR watches the screen for 60 seconds and tells you if it saw the find.</p>'},
  {t: 7, r: [0, 138, 326, 128], P: 1, h: 'Test: crates', b: '<p>Checks that BMR notices the message for a rare crate. Show one in the game or as a picture. It watches for 60 seconds.</p>'},
  {t: 7, r: [338, 138, 326, 128], P: 1, h: 'Test: crate shop and Santa', b: tl(['Walk to shop', 'Resets you, walks to the crate shop and opens it. Try this before you turn on crate trips.']) + tl(['Check shop', 'Open the crate shop yourself first. BMR then reads all six crates.']) + tl(['Santa', 'Resets you, walks to Santa\'s pile and opens the present if it is ready. It never pays Robux to skip the wait.'])},
  {t: 7, r: [0, 276, 664, 120], P: 1, h: 'Sample messages and results', w: 560, b: '<p><b>Sample messages</b> sends an example to your Discord, so you can see what a rare find, rare crate or new worker looks like.</p><p><b>Latest result</b> shows how the last test went. Full reports are saved next to BMR.ahk. Send those if you ask for help.</p>'},
  {t: 8, r: [0, 0, 664, 102], P: 1, h: 'Your totals', w: 540, b: '<p>Everything since you first used BMR: how long it ran, how many cycles, rare blocks, rare crates and crates bought.</p><p>These are kept when you close BMR.</p>'},
- {t: 8, r: [0, 120, 664, 278], P: 1, h: 'Biomes found', w: 600, b: '<p>How often BMR saw each biome. The bars compare them with each other.</p>'},
+ {t: 8, r: [0, 120, 664, 278], P: 1, h: 'Biomes found', w: 674, b: '<p>How often each biome came, and below it how many blocks of 1 in 1,000,000 or rarer you found there. Click a biome to see them.</p>'},
  {t: 9, r: [0, 0, 326, 240], P: 1, live: 1, h: 'Collection', b: tl(['Speed', '1 is normal speed and 2 is twice as fast. More than 10 can lag on slower PCs.']) + tl(['Camera turn and tilt', 'How far BMR turns the camera before collecting. Keep 355 and 250 unless the test ends up wrong.']) + tl(['Test camera', 'Shows where the camera ends up, without collecting.']), n: 'Make sure your mouse sensitivity is set to 1 before running the collection. In Roblox, press Esc and open Settings.'},
  {t: 9, r: [338, 0, 326, 222], P: 1, live: 1, h: 'Screen size', b: '<p>Pick the size of your screen. BMR shows the size it found under the buttons. If yours isn\'t listed, pick <b>Custom</b>, type it in and press <b>Apply</b>.</p><p>BMR can\'t find anything on screen if this is wrong.</p>'},
  {t: 9, r: [0, 252, 326, 144], P: 1, live: 1, h: 'Visual effects', b: '<p>How much this window moves and sparkles. Pick <b>Low</b> if your PC is slow. It doesn\'t change how BMR plays.</p>'},
  {t: 9, r: [338, 234, 326, 162], P: 1, live: 1, h: 'Screenshots and display', b: '<p>BMR is normally invisible in screenshots and recordings. Turn this on to show it.</p>', n: 'Set Windows scaling to 100% (Windows Settings, System, Display) and play Roblox in fullscreen.'},
  {t: 10, r: [0, 240, 664, 156], P: 1, live: 1, h: 'Credits', w: 480, b: '<p>The people behind BMR. Found a bug or need help? Copy Melon\'s Discord name here and send a message.</p>'},
-)
-    h .= part "`n"
-part =
-(LTrim Join`n %
  {t: 1, h: 'You\'re ready', w: 520, logo: 1, b: '<p>Before your first run, check these:</p>' + tol(['Mouse sensitivity is set to 1 in Roblox.', 'Roblox is in fullscreen, and Windows scaling is 100%.', 'Your screen size is right in the <b>Setup</b> tab.', 'Your webhook and <b>display name</b> are in the <b>Webhook</b> tab.', 'The alerts you want are on in the <b>Alerts</b> tab.']) + '<p>Then open Roblox, join the game and press <span class="k">F1</span>. Good luck!</p>'}
 ];
 var PIC = {
@@ -4318,6 +4538,10 @@ function tourShow(i) {
   put4('td1', 0, 0, W, y); put4('td2', 0, y + h, W, H - y - h); put4('td3', 0, y, x, h); put4('td4', x + w, y, W - x - w, h);
   put4('tring', x, y, w, h); $('tring').style.display = s.r ? '' : 'none';
   put4('tblock', x, y, w, h); $('tblock').style.display = (s.r && !s.live) ? '' : 'none';
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
   for (first = i; first > 0 && TOUR[first - 1].t == s.t; first--) {}
   for (n = first; n < TOUR.length && TOUR[n].t == s.t; n++) {}
   k = i === 0 || i == TOUR.length - 1;
@@ -4383,7 +4607,8 @@ LoadSettings() {
         MasterOf[item[1]] := "msgs_master"
     }
     for _, k in AllToggleKeys {
-        IniRead, v, %iniFile%, Misc, %k%, 0
+        dflt := (FirstRun && (k = "msgs_master" || k = "msg_rareblock")) ? 1 : 0      ; new users: rare finds are sent
+        IniRead, v, %iniFile%, Misc, %k%, %dflt%
         Opt[k] := (v = 1) ? 1 : 0
     }
 
@@ -4437,6 +4662,7 @@ ResetAndAim() {
     global CamTurn, CamTilt
     EnsureRoblox()
     ShopCloseIfOpen("before a reset")
+    MenusClose("before a reset")
     KeySend("{Esc}")
     Wait(1000)
     KeySend("r")
@@ -4445,6 +4671,8 @@ ResetAndAim() {
     Wait(5000)
     if (ShopCloseIfOpen("after a reset"))        ; it was hidden by a spawning biome before
         Wait(500)
+    if (MenusClose("after a reset"))
+        Wait(300)
     MouseMove, % A_ScreenWidth // 2, % A_ScreenHeight // 2, 0
     ; zoom out: mouse wheel down (sent quickly; Roblox stops at its maximum distance)
     SetKeyDelay, 5, 5
@@ -4455,6 +4683,7 @@ ResetAndAim() {
     Wait(300)
     CameraDrag(0, CamTilt)      ; look down
     Wait(300)
+    MenusClose("after aiming")
 }
 
 ; holds the right mouse button and moves the mouse by dx, dy in small steps (rotates the Roblox camera)
@@ -5535,13 +5764,15 @@ ShopNextRestock() {
 
 ; one line for the Crates tab: what happens next, or why nothing happens
 ShopStatus() {
-    global ShopAuto, ShopNow, PresNow, ShopNextAt, running, paused
+    global ShopAuto, ShopNow, PresNow, MpNow, ShopNextAt, running, paused
     if (!ShopAuto)
         return "Off: BMR will not go to the shop"
     if (!ShopPicked())
         return "Pick at least one crate below"
     if (!running)
         return "Goes at every restock (XX:X0) while running"
+    if (MpNow)
+        return "Reading your milestones"
     if (PresNow)
         return "Fetching Santa's present"
     if (ShopNow)
@@ -6251,7 +6482,7 @@ ShopClaim(s, logF) {
         return false
     }
     num := Mod(num + 1, 12)
-    f := A_Temp "\bmr_worker_" num ".png"
+    f := A_Temp "\bmr_worker_" num ".jpg"
     try FileDelete, %f%
     t0 := A_TickCount, W := "", last := "", gone := 0, sent := false, backup := false, bag := {}
     Loop
@@ -6461,7 +6692,7 @@ UI_ShopTest() {
 ; "Worker" sample message: a made-up worker with a picture of whatever is on screen now
 UI_TestWorker() {
     global WorkerPing
-    f := A_Temp "\bmr_worker_test.png"
+    f := A_Temp "\bmr_worker_test.jpg"
     WorkerShot(f)
     HookWorker({name: "Zombie", rarity: "Rare", chance: "1 in 6"}, "Common", WorkerPing["Rare"], f, true)
 }
@@ -7097,7 +7328,7 @@ RareVideoJson(block, rarity, hud, bio, color, foundT, mention, test) {
     if (icon)
         top := "{""type"":9,""components"":[" top "],""accessory"":{""type"":11,""media"":{""url"":""attachment://bmr.png""}}}"
     box := top ",{""type"":10,""content"":""" info """},{""type"":12,""items"":[{""media"":{""url"":""attachment://rare.mp4""}}]}"
-        . ",{""type"":10,""content"":""-# BMR v2.0 \u2022 by melonking665 \u2022 <t:" UnixNow() ":f>""}"
+        . ",{""type"":10,""content"":""-# BMR v2.0 \u2022 by melonking665 \u2022 [github.com/MelonKing65/BMR](https://github.com/MelonKing65/BMR) \u2022 <t:" UnixNow() ":f>""}"
     p := "{""username"":""BMR"",""flags"":32768,""allowed_mentions"":{""parse"":[""users"",""roles""]},""components"":["
     if (mention != "")
         p .= "{""type"":10,""content"":""" JsonEsc(mention) """},"
@@ -7203,18 +7434,28 @@ WatchJson() {
 
 ; true while BMR only looks (not collecting, not on a shop trip, not rejoining)
 Watching() {
-    global running, CollectOn, Collecting, ShopNow, Rejoining
-    return running && !CollectOn && !Collecting && !ShopNow && !Rejoining
+    global running, NowMode, Collecting, ShopNow, Rejoining
+    return running && NowMode = "watch" && !Collecting && !ShopNow && !Rejoining
 }
 
 WatchStatus() {
-    global running, paused, CollectOn, BackState
+    global running, paused, CollectOn, BackState, MsPlace, MsHalt, MsMode, NowMode, MpNow
+    if (!running && MsPlace)
+        return "Places blocks when started."
     if (!running)
         return CollectOn ? "Collects blocks when started." : "Only watches when started."
     if (paused)
         return "Paused."
+    if (MpNow)
+        return "Reading your milestones."
+    if (MsPlace && MsHalt)
+        return "Placing stopped: block not picked up."
+    if (MsMode = "hell")
+        return "Dying in Hell."
+    if (NowMode = "place" && MsMode = "place")
+        return "Placing blocks."
     if (!Watching())
-        return CollectOn ? "Collecting blocks." : "Busy in the game."
+        return (NowMode = "collect") ? "Collecting blocks." : "Busy in the game."
     if (WinActive("ahk_exe RobloxPlayerBeta.exe"))
         return "Watching Roblox."
     if (BackState = "min")
@@ -7228,12 +7469,12 @@ WatchStatus() {
 
 ; the main loop's part when it is not collecting
 WatchLoop() {
-    global CollectOn, CycleStart
+    global CycleStart
     StayConnected(true)
     Loop
     {
         CycleStart := A_TickCount                      ; no resets here, so no failsafe either
-        if (CollectOn)
+        if (ActMode() != "watch")
             return
         Wait(500)
         StayConnected()
@@ -8385,7 +8626,7 @@ PresClick(kind) {
     MouseMove, % x, % y, 2                             ; next to the word, so the pointer never hides anything on the button
     ShopWait(120)
     MouseGetPos, mx, my
-    if (PresButton(kind) != kind || Abs(mx - x) > 6 || Abs(my - y) > 6)
+    if ((kind != "thanks" && PresButton(kind) != kind) || Abs(mx - x) > 6 || Abs(my - y) > 6)
         return false
     KeySend("{LButton down}")
     Sleep, 60
@@ -8423,15 +8664,23 @@ PresVisit(logF) {
     }
     if (clicked) {
         NavLog(logF, "clicked Open!")
-        t0 := A_TickCount, thanks := false
+        t0 := A_TickCount, thanks := false, told := false
         while (A_TickCount - t0 < 20000 && !thanks) {
             ShopWait(250)
             if (PresButton("thanks") = "thanks") {
-                ShopWait(600)                          ; let the reward finish popping up
-                try PresReward(logF)
-                catch e
-                    NavLog(logF, "reading the reward failed: " (IsObject(e) ? e.Message " (line " e.Line ")" : e))
+                if (!told) {                           ; once per present, however often the click has to be tried
+                    told := true
+                    ShopWait(600)                      ; let the reward finish popping up
+                    try PresReward(logF)
+                    catch e
+                        NavLog(logF, "reading the reward failed: " (IsObject(e) ? e.Message " (line " e.Line ")" : e))
+                }
                 thanks := PresClick("thanks")
+            } else if (told) {                         ; the pointer can make the button look different: away with it
+                MouseMove, % A_ScreenWidth // 2, % A_ScreenHeight // 2, 2
+                h := HudScan()
+                if (h.ok)                              ; closed already
+                    thanks := true
             }
         }
         NavLog(logF, thanks ? "clicked Thanks!" : "the Thanks! button did not show up")
@@ -8448,12 +8697,16 @@ PresVisit(logF) {
 
 ; ---------- the reward: read it and send it to Discord ----------
 PresReward(logF) {
-    img := A_Temp "\bmr_present.png", k := A_ScreenHeight / 1440
+    img := A_Temp "\bmr_present.jpg", k := A_ScreenHeight / 1440
     try FileDelete, %img%
     try CapturePng(A_ScreenWidth / 2 - 740 * k, 100 * k, 1480 * k, 1250 * k, img, Min(1, 860 / (1250 * k)))
-    try FileCopy, %img%, %A_ScriptDir%\debug_present.png, 1
+    try FileCopy, %img%, %A_ScriptDir%\debug_present.jpg, 1
     P := PresRead()
     NavLog(logF, "reward: " (P.name = "" ? "?" : P.name) (P.time != "" ? " " P.time : "") ", " (P.rarity = "" ? "?" : P.rarity) (P.chance != "" ? " " P.chance : "") ", present " (P.serial = "" ? "?" : "#" P.serial) "   [" P.raw "]")
+    static lastNo := "", lastAt := 0
+    if (P.serial != "" && P.serial = lastNo && A_TickCount - lastAt < 900000)
+        return                                         ; this present was sent already
+    lastNo := P.serial, lastAt := A_TickCount
     HookPresent(P, img)
     if (P.name != "")
         JS("toast", "Santa's present: " JsonEsc_Name(P.name))
@@ -8484,7 +8737,8 @@ PresRead() {
         raw .= " | " StrReplace(t, "`n", " _ ")
         Loop, Parse, t, `n
         {
-            q := Trim(RegExReplace(A_LoopField, "[^A-Za-z0-9 .,'&+%:()x-]"), " .,'-:")
+            q := RegExReplace(A_LoopField, "(\d)\s*[*\x{D7}]\s*", "$1x ")
+            q := Trim(RegExReplace(q, "[^A-Za-z0-9 .,'&+%:()x-]"), " .,'-:")
             if (RegExMatch(q, "i)^f[o0]r\s*([\dOolIS]+)\s*([a-z]+)", m))
                 tm := "for " PresDigits(m1) " " m2
             else if (nm = "" && StrLen(RegExReplace(q, "[^A-Za-z]")) >= 2)
@@ -8495,7 +8749,7 @@ PresRead() {
         if (tm != "")
             PresVote(V.time, tm, pt)
     }
-    return {serial: PresTop(V.serial), rarity: PresTop(V.rarity), chance: PresTop(V.chance), name: PresTop(V.name), time: PresTop(V.time), raw: raw}
+    return {serial: PresTop(V.serial), rarity: PresTop(V.rarity), chance: PresTop(V.chance), name: PresTop(PresLong(V.name)), time: PresTop(V.time), raw: raw}
 }
 
 ; the words put back in reading order; lines are kept apart with br
@@ -8548,6 +8802,18 @@ PresRarity(t) {
                     return n
     }
     return ""
+}
+
+; "Luck" is only a part of "1.05x Luck": then the full one gets its votes too
+PresLong(o) {
+    L := {}
+    for v, c in o {
+        L[v] := c
+        for v2, c2 in o
+            if (StrLen(v2) < StrLen(v) && StrLen(v2) > 2 && InStr(v, v2) && RegExMatch(v, "\d"))
+                L[v] += c2
+    }
+    return L
 }
 
 PresVote(o, v, pt) {
@@ -8648,4 +8914,1977 @@ UI_SantaTest() {
         return "Stop the macro first"
     SetTimer, SantaTestLabel, -10
     return ""
+}
+; ------------------------------ MILESTONES (Milestones tab) ------------------------------
+; Jump  = Space is held down the whole time while collecting, placing or dying in Hell
+; Studs = very short steps left and right (0.15 s each) while collecting or placing. Never together with Jump.
+; Place = instead of collecting: first inventory block -> down in the middle of the screen -> picked up -> again
+; Hell  = in the Hell biome: walk to the middle of the bridge and hold A until the biome is over
+
+LoadMile() {
+    global
+    local v
+    IniRead, v, %iniFile%, Milestones, jump, 0
+    MsJump := (v = 1) ? 1 : 0
+    IniRead, v, %iniFile%, Milestones, studs, 0
+    MsStuds := (v = 1 && !MsJump) ? 1 : 0
+    IniRead, v, %iniFile%, Milestones, place, 0
+    MsPlace := (v = 1) ? 1 : 0
+    IniRead, v, %iniFile%, Milestones, hell, 0
+    MsHell := (v = 1) ? 1 : 0
+    IniRead, v, %iniFile%, Milestones, zoom_in, 8
+    MsZoom := RegExMatch(v, "^\d+$") ? Min(12, v + 0) : 8
+    IniRead, v, %iniFile%, Milestones, trim, 0
+    MsTrim := RegExMatch(v, "^-?[\d.]+$") ? Max(-40, Min(40, v + 0)) : 0
+}
+
+; how many wheel steps placing zooms in after the camera is lined up (0 - 12)
+UI_SetZoom(v) {
+    global MsZoom, MsZoomTop, iniFile
+    v := RegExReplace(v, "\D")
+    if (v = "")
+        return MsZoom
+    MsZoom := Min(12, v + 0), MsZoomTop := 99
+    IniWrite, %MsZoom%, %iniFile%, Milestones, zoom_in
+    return MsZoom
+}
+
+; returns "" or why it can not be switched on
+UI_SetMile(kind, val) {
+    global MsJump, MsStuds, MsPlace, MsHell, MsHalt, iniFile
+    val := val ? 1 : 0
+    if (kind = "jump") {
+        if (val && MsStuds)
+            return "Turn off Walk studs first"
+        MsJump := val
+    } else if (kind = "studs") {
+        if (val && MsJump)
+            return "Turn off Jump whilst collecting first"
+        MsStuds := val
+    } else if (kind = "place")
+        MsPlace := val, MsHalt := false
+    else if (kind = "hell")
+        MsHell := val
+    else
+        return ""
+    IniWrite, %val%, %iniFile%, Milestones, %kind%
+    return ""
+}
+
+MileJson() {
+    global MsJump, MsStuds, MsPlace, MsHell, MsZoom
+    return "{""jump"":" (MsJump ? 1 : 0) ",""studs"":" (MsStuds ? 1 : 0) ",""place"":" (MsPlace ? 1 : 0) ",""hell"":" (MsHell ? 1 : 0) ",""zoom"":" MsZoom "}"
+}
+
+; what the macro has to do right now: hell / place / collect / watch
+ActMode() {
+    global CurBiome, MsHell, MsPlace, MsHalt, CollectOn
+    if (MsHell && CurBiome = "hell")
+        return "hell"
+    if (MsPlace)
+        return MsHalt ? "watch" : "place"
+    return CollectOn ? "collect" : "watch"
+}
+
+; ---------- the held keys ----------
+; Runs from a timer every 10 ms, so the keys keep their timing while the screen is being read. MsMode says what is
+; going on (collect / place / hell); "" = no milestone keys at all.
+MsTickLabel:
+    MsTick()
+return
+
+MsTick() {
+    global MsMode, MsJump, MsStuds, MsKeys, MsOwe, MsTrim, paused, stopRequested
+    static since := 0, net := 0, was := 0, upT := 0, hellT := 0
+    Critical
+    now := ClockMs(), want := {}
+    if (MsMode != "" && !paused && !stopRequested && WinActive("ahk_exe RobloxPlayerBeta.exe")) {
+        if (MsJump)
+            want["Space"] := 1
+        if (MsMode = "hell") {
+            want["a"] := 1
+            ; every 2 seconds one tap on S, against getting stuck; one on W in between, or the S taps would walk
+            ; him back off the bridge bit by bit
+            if (!hellT)
+                hellT := now
+            t := Mod(now - hellT, 2000)
+            if (t >= 1900)
+                want["s"] := 1
+            else if (t >= 900 && t < 1000)
+                want["w"] := 1
+        } else if (MsStuds && !MsJump) {
+            ; follows where the steps have led so far, so left and right cancel out and it stays in place
+            if (MsKeys.HasKey("d") || MsKeys.HasKey("a"))
+                net += (MsKeys.HasKey("d") ? 1 : -1) * Min(now - was, 5000)
+            else
+                net := 0
+            if (MsKeys.HasKey("d")) {
+                if (net >= 70)                         ; a longer step left when he has moved to the right (see MsLook)
+                    c := Max(0, Min(40, MsOwe)), MsOwe -= c, net += c + MsTrim
+                want[(net >= 70) ? "a" : "d"] := 1
+            } else if (MsKeys.HasKey("a")) {
+                if (net <= -70)
+                    c := Max(0, Min(40, -MsOwe)), MsOwe += c, net -= c
+                want[(net <= -70) ? "d" : "a"] := 1
+            }
+            else
+                want["d"] := 1
+        }
+        ; failsafe: let go and press again every 15 seconds
+        if (want.Count() && (MsMode = "hell" || MsJump)) {
+            if (!since)
+                since := now
+            else if (now - since > 15000)
+                upT := now + 50, since := now + 50
+            if (now < upT) {
+                want.Delete("Space")
+                if (MsMode = "hell")
+                    want := {}
+            }
+        } else
+            since := 0
+    } else
+        since := 0
+    if (MsMode != "hell")
+        hellT := 0
+    was := now
+    for _, k in ["Space", "a", "d", "w", "s"]          ; let go by something else (you tapped it yourself)? Press it again
+        if (MsKeys.HasKey(k) && want.HasKey(k) && !(DllCall("GetAsyncKeyState", "Int", GetKeyVK(k), "Short") & 0x8000))
+            MsKeys.Delete(k)
+    for _, k in ["Space", "a", "d", "w", "s"]
+        if (MsKeys.HasKey(k) && !want.HasKey(k))
+            MsKey(k, false)
+    for _, k in ["Space", "a", "d", "w", "s"]
+        if (!MsKeys.HasKey(k) && want.HasKey(k))
+            MsKey(k, true)
+}
+
+MsKey(k, down) {
+    global MsKeys
+    vk := GetKeyVK(k), sc := GetKeySC(k)
+    DllCall("keybd_event", "UChar", vk, "UChar", sc, "UInt", down ? 0 : 2, "UPtr", 0)
+    if (down)
+        MsKeys[k] := 1
+    else
+        MsKeys.Delete(k)
+}
+
+; The stud steps do not cancel out exactly in the game. So every few seconds: where is the white spawn square now,
+; compared with the start? MsOwe = how far he has to go back (ms of walking, + = to the left), MsTrim = what every
+; pair of steps is off by; that is learned and kept.
+; returns how far off he is (map units), or "" when the square can not be seen
+MsLook(S := "") {
+    static e0 := 0, owe0 := 0, t0 := 0
+    global MsS, MsX0, MsOwe, MsTrim, MsLookT
+    MsLookT := A_TickCount + 3000, first := !IsObject(MsS)
+    if (!IsObject(S)) {
+        if (first)
+            S := NavFindSquare()
+        else {
+            S := MsS.Clone()
+            if (!NavTrack(S, 45 * A_ScreenHeight / 1440, 0, true)) {
+                S := NavFindSquare()
+                if (!IsObject(S)) {
+                    S := MsS.Clone(), S.x := 0, S.y := 0
+                    if (!NavTrack(S, 100 * A_ScreenHeight / 1440, 0, true))
+                        S := ""
+                }
+            }
+        }
+    }
+    if (!IsObject(S))
+        return ""
+    MsS := S, now := A_TickCount
+    if (first) {
+        MsX0 := Max(-0.35, Min(0.35, S.x)), MsOwe := 0, e0 := S.x - MsX0, owe0 := 0, t0 := now
+        return 0
+    }
+    e := S.x - MsX0
+    ; what the steps did by themselves since the last look, per pair of steps (0.3 s; about 1 unit per second)
+    pairs := Max(5, (now - t0) / 300), slip := (e - e0) * 1000 + (owe0 - MsOwe)
+    MsTrim := Max(-40, Min(40, MsTrim + 0.2 * Max(-15, Min(15, slip / pairs))))
+    MsOwe := (Abs(e) < 0.04) ? 0 : Max(-1200, Min(1200, e * 700)), e0 := e, owe0 := MsOwe, t0 := now
+    return e
+}
+
+MsLookReset() {
+    global MsS, MsOwe, MsLookT, MsTrim, iniFile
+    MsS := "", MsOwe := 0, MsLookT := 0, v := Round(MsTrim, 1)
+    IniWrite, %v%, %iniFile%, Milestones, trim
+}
+
+; ---------- dying in Hell ----------
+HellRun() {
+    global MsMode
+    logF := A_ScriptDir "\BMR_hell.txt", sz := 0
+    try FileGetSize, sz, %logF%
+    if (sz > 300000)
+        try FileDelete, %logF%
+    NavLog(logF, "`r`n=== " A_Now "  Hell: going to the bridge")
+    DebugLog("hell milestone: going to the bridge")
+    S0 := ""
+    Loop
+    {
+        MsMode := ""
+        ResetAndAim()
+        r1 := HellWalk(logF, S9)
+        if (IsObject(S9))
+            S0 := S9
+        if (r1 != "ok") {
+            NavLog(logF, r1 (A_Index < 4 ? " - trying again" : " - holding A from here"))
+            if (A_Index < 4)
+                continue
+        } else
+            NavLog(logF, "on the bridge, holding A")
+        ; The game puts the player back where he fell off, so A just stays down until the biome is over (Wait ends
+        ; it then). Only if he ever stands still on the spawn island, he has to go to the bridge again.
+        MsMode := "hell", lx := "", ly := "", same := 0
+        while (same < 4)
+        {
+            Wait(3000)                                 ; screen checks, Stop, Pause, end of the biome
+            if (!IsObject(S0))
+                continue
+            S := S0.Clone(), S.x := -0.6, S.y := 0
+            if (!NavTrack(S, 110 * A_ScreenHeight / 1440, 0, true) || S.y > 1.6) {
+                lx := "", same := 0
+                continue
+            }
+            same := (lx != "" && Abs(S.x - lx) < 0.08 && Abs(S.y - ly) < 0.08) ? same + 1 : 0
+            lx := S.x, ly := S.y
+        }
+        NavLog(logF, "standing still at " Round(lx, 2) ", " Round(ly, 2) " on the spawn island - going to the bridge again")
+    }
+}
+
+; from the spawn square to the middle of the bridge
+HellWalk(logF, ByRef S0 := "") {
+    global stopRequested, paused, NavGK
+    NavKeys(""), NavGK := "", S := "", t0 := A_TickCount
+    while (!IsObject(S) && A_TickCount - t0 < 8000) {
+        if (stopRequested)
+            throw "stopped"
+        S := NavFindSquare()
+        if (!IsObject(S))
+            Sleep, 300
+    }
+    if (!IsObject(S))
+        return "could not find the white spawn square"
+    S0 := S.Clone()
+    goal := [0.02, 2.9], bumps := [], keys := "", tries := 0, res := ""
+    F := PresField(goal[1], goal[2], bumps, "hell")
+    t0 := A_TickCount, seenT := t0, markX := S.x, markY := S.y, markT := t0
+    NavLog(logF, "player at " Round(S.x, 2) ", " Round(S.y, 2))
+    while (res = "") {
+        if (stopRequested) {
+            NavKeys("")
+            throw "stopped"
+        }
+        if (paused) {
+            NavKeys(""), keys := "", hold := A_TickCount
+            while (paused && !stopRequested)
+                Sleep, 50
+            hold := A_TickCount - hold, t0 += hold, seenT += hold, markT += hold
+            continue
+        }
+        now := A_TickCount
+        if (now - t0 > 25000) {
+            res := "did not reach the bridge in 25 seconds"
+            break
+        }
+        if (NavTrack(S, Min(90, 22 + (now - seenT) * 0.12) * A_ScreenHeight / 1440, Max(1, now - seenT), false)) {
+            seenT := A_TickCount
+            NavGroundKey(S)
+        } else if (NavGroundStep(S))
+            seenT := A_TickCount
+        else {
+            if (now - seenT > 350)
+                NavKeys(""), keys := ""
+            if (now - seenT > 3000)
+                res := "lost sight of the map at " Round(S.x, 2) ", " Round(S.y, 2)
+            Sleep, 20
+            continue
+        }
+        if (S.y > goal[2] - 0.15 && Abs(S.x - goal[1]) < 0.3 || (S.x - goal[1]) ** 2 + (S.y - goal[2]) ** 2 < 0.0225) {
+            res := "ok"
+            break
+        }
+        if (Sqrt((S.x - markX) ** 2 + (S.y - markY) ** 2) > 0.08)
+            markX := S.x, markY := S.y, markT := now
+        else if (now - markT > 550 && keys != "") {
+            tries++
+            if (Mod(tries, 2)) {
+                KeySend("{Space}")
+                Sleep, 350
+            } else {
+                for _, q in [["w", 0, 1], ["wd", 0.7, 0.7], ["d", 1, 0], ["sd", 0.7, -0.7], ["s", 0, -1], ["sa", -0.7, -0.7], ["a", -1, 0], ["wa", -0.7, 0.7]]
+                    if (q[1] == keys)
+                        bumps.Push([S.x + 0.17 * q[2], S.y + 0.17 * q[3]])
+                F := PresField(goal[1], goal[2], bumps, "hell")
+            }
+            markX := S.x, markY := S.y, markT := A_TickCount
+            continue
+        }
+        dirK := PresDir(S, F, keys, goal)
+        if (dirK != keys)
+            NavKeys(dirK), keys := dirK
+        Sleep, 8
+    }
+    NavKeys("")
+    return res
+}
+
+; ---------- placing blocks ----------
+; Everything is measured from the inventory's red X, which also shows whether the inventory is open.
+PlaceRun() {
+    global R, MsStuds, MsMode, MsHalt, BagLast, BagCand, BagHits, NavBusy
+    MoveOutOfTheWay()
+    BagLast := "", BagCand := "", BagHits := 0         ; picking the same block up again is not "collecting"
+    P := PlaceNew(), DebugLog("place milestone: started"), shutN := 0
+    Loop, 2                                            ; the camera has to look down at the spawn square
+    {
+        ResetAndAim()
+        if (IsObject(NavFindSquare()))
+            break
+        DebugLog("place milestone: the camera does not look down at the spawn square" (A_Index = 1 ? " - aiming again" : ""))
+    }
+    MsLookReset(), MsLook()                            ; where he stands now
+    PlaceZoom()
+    MsMode := "place", restT := A_TickCount, lookT := A_TickCount, lookE := 6000
+    DllCall("winmm\timeBeginPeriod", "UInt", 1)
+    try {
+        Loop
+        {
+            r1 := PlaceOnce(P)
+            if (r1 = "halt") {
+                MsHalt := true
+                DebugLog("place milestone: stopped, the block could not be found again (after " P.n " rounds)")
+                JS("toast", "Placing stopped: the block could not be found again", 1)
+            }
+            shutN := (r1 = "closed") ? shutN + 1 : 0
+            if (shutN = 2 && MouseLocked())            ; first person: nothing can be clicked
+                PlaceFree()
+            if (shutN >= 6) {                          ; something is really wrong: start over
+                DebugLog("place milestone: the inventory does not open - aiming again")
+                shutN := 0, MsMode := ""
+                ReleaseKeys()
+                ResetAndAim()
+                PlaceZoom()
+                MsMode := "place"
+            }
+            if (r1 = "closed")                         ; the inventory did not open: a banner, a cutscene, ...
+                Wait(500)
+            else if (A_TickCount - restT > 10000)      ; the icons at the bottom right are only there while it is closed
+                Wait(700), restT := A_TickCount
+            else
+                Wait(0)
+            if (MsStuds && A_TickCount - lookT > lookE) {          ; zoom out for a moment: still in the same place?
+                KeySendWheel("Down", 40)
+                Wait(500)
+                e1 := MsLook()
+                lookE := (e1 = "" || Abs(e1) > 0.15) ? 12000 : Min(90000, lookE * 2)
+                PlaceZoom()
+                lookT := A_TickCount
+            }
+        }
+    } finally {
+        DllCall("winmm\timeEndPeriod", "UInt", 1)
+        BagLast := "", BagCand := "", BagHits := 0
+        DebugLog("place milestone: " P.n " rounds, looked for the block " P.missN " times")
+        try {
+            if (PlaceStop())
+                PlaceClick(A_ScreenWidth // 2, Round(1277 * R))
+            x1 := PlaceX()
+            if (IsObject(x1))
+                PlaceClick(x1[1], x1[2])
+        }
+    }
+}
+
+; closer to the player: big blocks are easier to hit
+PlaceZoom() {
+    global MsZoom, MsZoomTop
+    if (!MsZoom)
+        return
+    steps := Min(MsZoom, MsZoomTop)
+    MouseMove, % A_ScreenWidth // 2, % A_ScreenHeight // 2, 0
+    Loop, %steps%
+    {
+        KeySendWheel("Up", 1)
+        Sleep, 60
+    }
+    Wait(500)
+    if (MouseLocked())
+        PlaceFree()
+}
+
+; In first person Roblox holds the mouse in the middle of the screen, so nothing can be clicked. True when it does.
+MouseLocked() {
+    global R
+    EnsureRoblox()
+    if (!WinActive("ahk_exe RobloxPlayerBeta.exe"))
+        return false
+    tx := Round(A_ScreenWidth * 0.3), ty := Round(A_ScreenHeight * 0.32)
+    HoverAt(tx, ty)
+    PlaceNap(90)
+    MouseGetPos, mx, my
+    return Abs(mx - A_ScreenWidth / 2) < A_ScreenWidth * 0.07 && Abs(my - A_ScreenHeight / 2) < A_ScreenHeight * 0.07
+}
+
+; zooms out one step at a time until the mouse is free again, and remembers how far it can zoom in
+PlaceFree() {
+    global MsZoomTop, MsZoom
+    n := 0
+    while (n < 14) {
+        n++
+        KeySendWheel("Down", 1)
+        PlaceNap(220)
+        if (!MouseLocked())
+            break
+    }
+    MsZoomTop := Max(1, Min(MsZoom, MsZoomTop) - n)
+    DebugLog("place milestone: that was first person view - zoomed out " n " steps, from now on zoom " MsZoomTop)
+}
+
+KeySendWheel(dir, n) {
+    SetKeyDelay, 5, 5
+    KeySend("{Wheel" dir " " n "}")
+    SetKeyDelay, 30, 30
+}
+
+PlaceNew() {
+    return {shutN: 0, name: "", gap: 60, n: 0, good: 0, sig: "", rec: 0, lost: 0, missN: 0, stays: 0, logF: "", pics: 0}
+}
+
+; one round. Returns ok / closed (inventory did not open) / missing (no block to place: looked for it) / halt
+PlaceOnce(P) {
+    global R, MsStuds, MsMode
+    cx := A_ScreenWidth // 2, cy := A_ScreenHeight // 2
+    if (!PlaceStop()) {                                ; (else: a block is in hand already)
+        x1 := PlaceX()
+        if (!IsObject(x1)) {
+            PlacePic(P, "1 before")
+            PlaceClick(Round(443 * R), Round(655 * R))             ; the Inventory icon
+            x1 := PlaceUntil(true, 900)
+            if (!IsObject(x1)) {
+                if (++P.shutN <= 3)
+                    PlaceSay(P, "the inventory did not open")
+                return "closed"
+            }
+        }
+        PlacePic(P, "2 inventory open")
+        if (PlaceOther(P, x1)) {                       ; never empty the inventory block by block
+            PlaceShut(P, x1)
+            return "halt"
+        }
+        PlaceClick(x1[1] - Round(1683 * R), x1[2] + Round(406 * R))       ; the first block
+        t1 := A_TickCount, got := false
+        while (!got && A_TickCount - t1 < 1600) {
+            PlaceNap(15)
+            got := PlaceStop()
+        }
+        if (!got) {                                    ; no "Stop Placing": there was nothing to place, so it still lies outside
+            P.rec++, P.missN++, P.gap := Min(300, P.gap + 40)          ; picked up too soon? Wait longer from now on
+            PlaceSay(P, "Stop Placing did not appear - looking for the block (" P.rec ")")
+            PlacePic(P, "3 no Stop Placing")
+            x1 := PlaceX()
+            if (IsObject(x1))
+                PlaceShut(P, x1)
+            if (P.rec > 6)
+                return "halt"
+            PlaceNap(150)
+            PlaceSweep(P.rec)
+            PlaceNap(250)
+            return "missing"
+        }
+        P.rec := 0
+        PlacePic(P, "3 Stop Placing is there")
+        PlaceNap(150)
+    }
+    ; only now the mouse goes to the middle
+    HoverAt(cx, cy)
+    PlaceNap(P.gap + 40)
+    downT := ClockMs()
+    PlaceClick(cx, cy)                                 ; down
+    t1 := A_TickCount
+    while (PlaceStop() && A_TickCount - t1 < 700)
+        PlaceNap(15)
+    if (PlaceStop()) {                                 ; still something in hand (more than one of them, or it could not go there)
+        PlaceSay(P, "still placing - pressing Stop Placing")
+        PlaceClick(cx, Round(1277 * R))
+        t1 := A_TickCount
+        while (PlaceStop() && A_TickCount - t1 < 700)
+            PlaceNap(15)
+        HoverAt(cx, cy)
+    }
+    PlacePic(P, "4 placed")
+    PlaceNap(P.gap + 40)
+    if (MsStuds && MsMode = "place")                   ; one whole step left and right (0.3 s) later he is in the same spot again
+        PlaceNap(Ceil((ClockMs() - downT) / 300) * 300 - (ClockMs() - downT))
+    PlaceClick(cx, cy)                                 ; and back up
+    PlaceNap(P.gap)
+    PlacePic(P, "5 picked up")
+    P.n++, P.pics := 0, P.good++
+    if (P.good > 30)
+        P.lost := 0
+    return "ok"
+}
+
+; closes the inventory, Stop Placing and the quest menu when one of them is open. A biome change or a rare block hides
+; them for a while and they come back later, so this is checked before and after every reset.
+MenusClose(why) {
+    global R
+    did := "", clear := 0, t1 := A_TickCount
+    while (clear < 2 && A_TickCount - t1 < 6000) {
+        x1 := PlaceX()
+        if (IsObject(x1))
+            did := "inventory", PlaceClick(x1[1], x1[2])
+        else if (PlaceStop())
+            did := "Stop Placing", PlaceClick(A_ScreenWidth // 2, Round(1277 * R))
+        else if (MpExit())
+            did := "quest menu", PlaceClick(A_ScreenWidth // 2, Round(1300 * R))
+        else {
+            clear++
+            if (clear < 2)
+                PlaceNap(did = "" ? 60 : 250)
+            continue
+        }
+        clear := 0
+        PlaceNap(350)
+    }
+    if (did = "")
+        return false
+    DebugLog("closed the " did " " why (clear < 2 ? " - but it is still there" : ""))
+    HoverAt(A_ScreenWidth // 2, A_ScreenHeight // 2)
+    return true
+}
+
+; the red Stop Placing button: left and right of its text
+PlaceStop() {
+    return MpShare(1046, 1250, 26, 50, "red") > 0.8 && MpShare(1488, 1250, 26, 50, "red") > 0.8
+}
+
+; Without a search the next block moves up when one was not picked up. Is the first block still the same one? True when
+; it has become another one three times.
+PlaceOther(P, x1) {
+    global R
+    sig := PlaceSig(x1)
+    if (PlaceEmpty(sig) || (P.sig != "" && PlaceSame(P.sig, sig)))
+        return false
+    ; the shiny names are often misread, so another block only counts when several looks agree on it
+    got := []
+    for _, lk in [[0.8, false], [1.1, false], [0.8, true], [0.6, 2]] {
+        OcrRegion(x1[1] - 1800 * R, x1[2] + 330 * R, 236 * R, 145 * R, lk[1] / R, lk[2], words)
+        nm := RegExReplace(PresLine("", words), "[^A-Za-z]")
+        if (StrLen(nm) < 4)
+            continue
+        if (P.name = "") {
+            P.name := nm, P.sig := sig
+            return false
+        }
+        if (Lev(P.name, nm) <= Max(3, StrLen(P.name) * 0.3)) {
+            P.sig := sig, P.lost := 0
+            return false
+        }
+        got.Push(nm)
+    }
+    P.sig := sig, agree := ""
+    for i, a in got
+        for j, b in got
+            if (j > i && Lev(a, b) <= 1)
+                agree := a
+    if (agree = "")
+        return false
+    P.lost++, P.good := 0
+    PlaceSay(P, "the first block is " agree " now, it was " P.name " (" P.lost ")")
+    P.name := agree
+    return P.lost >= 3
+}
+
+; moves the mouse there so that Roblox notices it: it ignores a single jump until the mouse really moves
+HoverAt(x, y) {
+    MouseMove, %x%, %y%, 0
+    for _, d in [[2, 1], [-2, -1], [1, 1], [-1, -1]] {
+        DllCall("mouse_event", "UInt", 1, "Int", d[1], "Int", d[2], "UInt", 0, "UPtr", 0)
+        PlaceNap(8)
+    }
+}
+
+; moves the mouse up and down through the middle of the screen and clicks all the way
+PlaceSweep(n) {
+    global R
+    cx := A_ScreenWidth // 2, cy := A_ScreenHeight // 2, far := (n = 1) ? 4 : 7
+    list := [0]
+    Loop, %far%
+        list.Push(-45 * A_Index)
+    Loop, % far * 2
+        list.Push(-45 * far + 45 * A_Index)
+    for _, dy in list
+        PlaceClick(cx, cy + Round(dy * R))
+    HoverAt(cx, cy)
+}
+
+; nothing in the first place of the inventory?
+PlaceEmpty(sig) {
+    StrReplace(sig, "1", "", n)
+    return n < 25
+}
+
+PlaceSay(P, t) {
+    if (P.logF != "")
+        NavLog(P.logF, t)
+    else if (P.missN < 20)
+        DebugLog("place milestone: " t)
+}
+
+PlacePic(P, what) {
+    if (P.logF = "")
+        return
+    PlaceSay(P, "round " (P.n + 1) ": " what)
+    if (P.pics)
+        try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_place" SubStr(what, 1, 1) ".png", 0.5)
+}
+
+; waits that keep the timer keys going and obey Stop and Pause
+PlaceNap(ms) {
+    global stopRequested, paused
+    t1 := ClockMs() + ms
+    Loop
+    {
+        if (stopRequested)
+            throw "stopped"
+        if (paused) {
+            ReleaseKeys()
+            while (paused && !stopRequested)
+                Sleep, 50
+            continue
+        }
+        left := t1 - ClockMs()
+        if (left <= 0)
+            return
+        Sleep, % (left > 10) ? 10 : 1
+    }
+}
+
+PlaceClick(x, y) {
+    PlaceNap(0)
+    EnsureRoblox()
+    if (!WinActive("ahk_exe RobloxPlayerBeta.exe"))
+        return
+    ax := Ceil(x * 65536 / A_ScreenWidth), ay := Ceil((y - 2) * 65536 / A_ScreenHeight)
+    DllCall("mouse_event", "UInt", 0x8001, "Int", ax, "Int", ay, "UInt", 0, "UPtr", 0)     ; there first, so buttons notice the mouse
+    PlaceNap(20)
+    FastButton(0x201, x, y)
+    PlaceNap(25)
+    FastButton(0x202, x, y)
+}
+
+; waits until the inventory is open and stands still (-> its X), or until it is gone (-> "")
+PlaceUntil(open, ms) {
+    global R
+    t1 := A_TickCount, p0 := ""
+    Loop
+    {
+        q := PlaceX()
+        if (!open && !IsObject(q))
+            return ""
+        if (open && IsObject(q)) {
+            if (IsObject(p0) && Abs(q[1] - p0[1]) < 3 * R && Abs(q[2] - p0[2]) < 3 * R)
+                return q
+            p0 := q
+        }
+        if (A_TickCount - t1 > ms)
+            return open ? "" : q
+        PlaceNap(10)
+    }
+}
+
+PlaceShut(P, x1) {
+    Loop, 3
+    {
+        PlaceClick(x1[1], x1[2])
+        if (PlaceUntil(false, 500) = "")
+            return
+    }
+    PlaceSay(P, "the inventory did not close")
+}
+
+; the inventory's red X: [x, y] of its middle, or ""
+PlaceX() {
+    global R
+    g := ShopGrab(A_ScreenWidth / 2 + 800 * R, 40 * R, 270 * R, 300 * R, buf)
+    if (!IsObject(g))
+        return ""
+    st := Max(2, Round(6 * R)), rowN := {}, colN := {}, y := 0
+    while (y < g.h) {
+        x := 0, off := y * g.w
+        while (x < g.w) {
+            c := NumGet(buf, (off + x) * 4, "UInt"), cr := c >> 16 & 255
+            if (cr > 200) {
+                cg := c >> 8 & 255
+                if (cg < 125 && cr - cg > 105 && Abs(cg - (c & 255)) < 35)
+                    rowN[y] := (rowN[y] ? rowN[y] : 0) + 1, colN[x] := (colN[x] ? colN[x] : 0) + 1
+            }
+            x += st
+        }
+        y += st
+    }
+    x0 := 9999, xe := -1, y0 := 9999, ye := -1, need := 40 * R / st
+    for k, v in rowN
+        if (v >= need)
+            y0 := Min(y0, k), ye := Max(ye, k)
+    for k, v in colN
+        if (v >= need)
+            x0 := Min(x0, k), xe := Max(xe, k)
+    if (xe - x0 < 95 * R || xe - x0 > 165 * R || ye - y0 < 85 * R || ye - y0 > 165 * R)
+        return ""
+    px := g.x + (x0 + xe) / 2, py := g.y + (y0 + ye) / 2
+    if (Abs(px - A_ScreenWidth / 2 - 933 * R) > 45 * R || Abs(py - 186 * R) > 40 * R)       ; Santa's menu has its X higher up
+        return ""
+    return [Round(px), Round(py)]
+}
+
+; the first card, as two small bright / dark pictures: its amount (top right) and its name and rarity
+PlaceSig(x1) {
+    global R
+    return PlaceCells(x1[1] - 1642 * R, x1[2] + 296 * R, 76 * R, 46 * R, 19, 12) "|" PlaceCells(x1[1] - 1793 * R, x1[2] + 344 * R, 220 * R, 166 * R, 44, 34)
+}
+
+PlaceCells(x, y, w, h, nx, ny) {
+    g := ShopGrab(x, y, w, h, buf), t := ""
+    if (!IsObject(g))
+        return ""
+    Loop, %ny%
+    {
+        yy := Floor((A_Index - 0.5) * g.h / ny) * g.w
+        Loop, %nx%
+        {
+            c := NumGet(buf, (yy + Floor((A_Index - 0.5) * g.w / nx)) * 4, "UInt")
+            t .= ((c >> 16 & 255) + (c >> 8 & 255) + (c & 255) > 420) ? "1" : "0"
+        }
+    }
+    return t
+}
+
+PlaceSame(a, b) {
+    p1 := StrSplit(a, "|"), p2 := StrSplit(b, "|")
+    Loop, 2
+    {
+        n := 0, d := 0, q := p2[A_Index]
+        Loop, Parse, % p1[A_Index]
+        {
+            c := SubStr(q, A_Index, 1)
+            if (A_LoopField = "1" || c = "1")
+                n++, d += (A_LoopField != c)
+        }
+        if (n && d > 0.3 * n)
+            return false
+    }
+    return true
+}
+
+; Test button: five rounds, with a report and a picture of every step
+PlaceTestLabel:
+    if (running || NavBusy)
+        return
+    NavBusy := true, stopRequested := false, restartReq := false, paused := false
+    ApplyCapture()
+    JS("setButtons", 1, 0)
+    MoveOutOfTheWay()
+    WinActivate, ahk_exe RobloxPlayerBeta.exe
+    Sleep, 500
+    plcF := A_ScriptDir "\BMR_placetest.txt"
+    try FileDelete, %plcF%
+    NavLog(plcF, "BMR place test  " A_Now "  screen " A_ScreenWidth "x" A_ScreenHeight)
+    plcRes := PlaceTest(plcF)
+    ReleaseKeys()
+    NavLog(plcF, "result: " plcRes)
+    JS("toast", "Place test: " plcRes, (SubStr(plcRes, 1, 2) = "OK") ? 0 : 1)
+    NavBusy := false
+    RefreshButtons()
+return
+
+PlaceTest(logF) {
+    P := PlaceNew(), P.logF := logF, P.pics := 1
+    try {
+        ResetAndAim()
+        PlaceZoom()
+        t1 := A_TickCount, bad := 0
+        while (P.n < 5) {
+            if (A_Index = 2)
+                t1 := A_TickCount, n1 := P.n
+            r1 := PlaceOnce(P)
+            if (r1 = "halt")
+                return "the block could not be found again"
+            if (r1 = "closed") {
+                if (++bad >= 3)
+                    return "the inventory did not open"
+                PlaceNap(500)
+            }
+        }
+        sec := (A_TickCount - t1) / 1000 / Max(1, P.n - n1)
+        return "OK, 5 rounds, " Round(sec, 2) " s each" (P.missN ? ", had to look for the block " P.missN " times" : "")
+    } catch e
+        return IsObject(e) ? "error: " e.Message " (line " e.Line ")" : e
+}
+
+UI_PlaceTest() {
+    global running, NavBusy
+    if (running || NavBusy)
+        return "Stop the macro first"
+    SetTimer, PlaceTestLabel, -10
+    return ""
+}
+; ------------------------------ MILESTONE PROGRESS (every hour to Discord) ------------------------------
+; Quests -> Milestones -> scrolls slowly through the list and reads every line a few times. Then it compares with the
+; check before (BMR_milestones.txt), draws a page with progress bars and sends it.
+; The first check after Start is only the starting point and is not sent.
+
+LoadProg() {
+    global
+    local v
+    IniRead, v, %iniFile%, Milestones, report, 1
+    MpOn := (v = 0) ? 0 : 1
+}
+
+UI_SetProg(v) {
+    global MpOn, iniFile
+    MpOn := v ? 1 : 0
+    IniWrite, %MpOn%, %iniFile%, Milestones, report
+}
+
+MpDue() {
+    global MpOn, MpNextAt, MpForce, ShopNow, running
+    return running && !ShopNow && (MpForce || MpOn) && A_TickCount >= MpNextAt && HookValid()
+}
+
+; "Send now" on the Milestones tab
+UI_ProgNow() {
+    global running, NavBusy, MpForce, MpNextAt
+    if (!HookValid())
+        return "Add your webhook first (Webhook tab)"
+    if (running) {
+        MpForce := true, MpNextAt := 0
+        return ""
+    }
+    if (NavBusy)
+        return "Wait until the other test is done"
+    SetTimer, MpTestLabel, -10
+    return ""
+}
+
+MpTestLabel:
+    if (running || NavBusy)
+        return
+    NavBusy := true, stopRequested := false, restartReq := false, paused := false, MpForce := true
+    ApplyCapture()
+    JS("setButtons", 1, 0)
+    WinActivate, ahk_exe RobloxPlayerBeta.exe
+    Sleep, 500
+    try MpTrip()
+    catch mpErr
+        DebugLog("milestones: " (IsObject(mpErr) ? "error: " mpErr.Message " " mpErr.Extra " (line " mpErr.Line ")" : mpErr)), JS("toast", "Milestones: " (IsObject(mpErr) ? "error: " mpErr.Message " (line " mpErr.Line ")" : mpErr), 1)
+    MpForce := false, NavBusy := false
+    RefreshButtons()
+return
+
+MpTrip() {
+    global ShopNow, MpNow, MpNextAt, MpTries, MpForce, MpBase, CycleStart
+    logF := A_ScriptDir "\BMR_quests.txt", sz := 0
+    try FileGetSize, sz, %logF%
+    if (sz > 300000)
+        try FileDelete, %logF%
+    NavLog(logF, "`r`n=== " A_Now "  reading the milestones, screen " A_ScreenWidth "x" A_ScreenHeight)
+    JS("toast", "Reading your milestones")
+    ShopNow := true, MpNow := true, res := "", H := {}, rows := []
+    try {
+        MoveOutOfTheWay()
+        EnsureRoblox()
+        res := MpOpen(logF)
+        if (res = "ok")
+            rows := MpReadAll(H, logF)
+        MpClose()
+    } catch e {
+        if (!IsObject(e))
+            throw e
+        res := "error: " e.Message " (line " e.Line ")"
+        try MpClose()
+    } finally {
+        ShopNow := false, MpNow := false
+        ReleaseKeys()
+        CycleStart := A_TickCount
+    }
+    if (res = "ok" && rows.Length() < 3)
+        res := "could not read the list"
+    else if (res = "ok" && H.missing != "" && !H.moved)
+        res := "the list did not scroll"
+    if (res != "ok" && rows.Length()) {
+        try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_quests.png", 0.5)
+    }
+    NavLog(logF, "result: " res ", " rows.Length() " milestones")
+    if (res != "ok") {
+        DebugLog("milestones: " res)
+        MpTries++
+        if (MpTries >= 3)
+            MpTries := 0, MpNextAt := A_TickCount + 600000, JS("toast", "Milestones: " res ". Trying again in 10 minutes", 1)
+        else
+            MpNextAt := A_TickCount + 15000, JS("toast", "Milestones: " res, 1)
+        return
+    }
+    now := UnixNow(), was := MpLoad()
+    MpCompare(rows, was, now)
+    MpSave(rows, now)
+    send := MpForce || !MpBase, secs := was.t ? now - was.t : 0
+    MpTries := 0, MpBase := false, MpForce := false, MpNextAt := A_TickCount + 3600000
+    if (!send) {
+        DebugLog("milestones: " rows.Length() " read as the starting point")
+        JS("toast", "Milestones read. First progress page in an hour")
+        return
+    }
+    farm := []
+    for _, q in rows
+        if (MpFarm(q.name))
+            farm.Push(q)
+    rows := farm
+    MpOrder(rows)
+    if (!IsObject(H.fin))
+        H.fin := []
+    f := A_ScriptDir "\BMR_milestones.png"
+    try FileDelete, %f%
+    try MpDraw(rows, H, secs, f)
+    catch e
+        NavLog(logF, "drawing failed: " (IsObject(e) ? e.Message " (line " e.Line ")" : e))
+    MpHook(rows, H, secs, f)
+    DebugLog("milestones: progress page sent, " rows.Length() " milestones")
+    JS("toast", "Milestone progress sent to Discord"), JS("testDone", "Milestone report sent: " rows.Length() " milestones")
+}
+
+; ---------- getting around in the menu ----------
+MpOpen(logF) {
+    global R
+    Loop, 4
+    {
+        if (!MpExit()) {
+            PlaceClick(Round(272 * R), Round(650 * R))             ; Quests
+            t1 := A_TickCount
+            while (!MpExit() && A_TickCount - t1 < 1800)
+                PlaceNap(60)
+            if (!MpExit()) {
+                PlaceNap(400)
+                if (MouseLocked())                     ; first person: the mouse is held in the middle
+                    KeySendWheel("Down", 12), PlaceNap(500), NavLog(logF, "first person view - zoomed out")
+                continue
+            }
+            PlaceNap(350)
+        }
+        Loop, 3
+        {
+            if (MpTab())
+                return "ok"
+            PlaceClick(Round(312 * R), Round(765 * R))             ; Milestones
+            t1 := A_TickCount
+            while (!MpTab() && A_TickCount - t1 < 1000)
+                PlaceNap(60)
+            PlaceNap(300)
+        }
+        NavLog(logF, "the Milestones page did not open")
+    }
+    try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_quests.png", 0.5)
+    return MpExit() ? "the Milestones page did not open" : "the Quests menu did not open"
+}
+
+MpClose() {
+    global R
+    Loop, 3
+    {
+        if (!MpExit())
+            return
+        PlaceClick(Round(1280 * R), Round(1300 * R))
+        t1 := A_TickCount
+        while (MpExit() && A_TickCount - t1 < 1200)
+            PlaceNap(60)
+    }
+}
+
+; how much of an area has a colour: "red" / "gold"
+MpShare(x, y, w, h, what) {
+    global R
+    g := ShopGrab(x * R, y * R, w * R, h * R, buf)
+    if (!IsObject(g))
+        return 0
+    i := 0, n := 0, hit := 0, tot := g.w * g.h
+    while (i < tot) {
+        c := NumGet(buf, i * 4, "UInt"), cr := c >> 16 & 255, cg := c >> 8 & 255, cb := c & 255, n++, i += 5
+        if (what = "red")
+            hit += (cr > 175 && cg < 130 && cb < 130 && cr - cg > 100)
+        else
+            hit += (cr > 200 && cb < 110 && cg > 110 && cr - cb > 120)
+    }
+    return hit / Max(1, n)
+}
+
+; the red Exit button, left and right of its text
+MpExit() {
+    return MpShare(1125, 1245, 75, 60, "red") > 0.85 && MpShare(1365, 1245, 75, 60, "red") > 0.85
+}
+
+; "Milestones" is gold while its page is open
+MpTab() {
+    return MpShare(180, 742, 266, 46, "gold") > 0.08
+}
+
+; ---------- reading ----------
+; One slow sweep from top to bottom. It only scrolls on when every line that is fully visible has been read twice with
+; the same numbers.
+MpReadAll(H, logF) {
+    global R
+    static looks := [[0.8, 3], [1.0, 3], [0.65, 3], [0.8, false], [1.2, 3], [0.5, 3], [1.0, false], [0.9, 3], [0.7, false], [1.4, 3]]
+    rows := [], done := {}, fin := [], reads := 0, moved := 0, still := 0, notch := 1, was := "", bad := 0, shift := 0, tries := 0
+    MpScroll("Up", 40, 0)
+    ShopWait(500)
+    MpScroll("Up", 40, 1)
+    ShopWait(900)
+    for _, md in [3, false, 3] {                       ; "+30% / +174%" at the top right
+        OcrRegion(2030 * R, 150 * R, 375 * R, 80 * R, 0.8 / R, md, words)
+        if (RegExMatch(PresLine("", words), "([\dOol]+(?:\.\d+)?)\s*%\D*([\dOol]+(?:\.\d+)?)\s*%", m))
+            MpVote(H, "luck", MpInt(m1) "%"), MpVote(H, "luckMax", MpInt(m2) "%")
+    }
+    Loop, 130                                          ; one page after the other
+    {
+        ; --- read this page until everything on it is certain ---
+        left := "", lastY := {}, F := "", n := 0, pgN := A_Index
+        while (n < 14) {
+            lk := looks[Mod(n, looks.Length()) + 1], n++, reads++
+            F := MpFrame(lk[1], lk[2])
+            if (!IsObject(F)) {
+                ShopWait(150)
+                continue
+            }
+            if (RegExMatch(F.txt, "i)([\dOolI]+)\s*[/|lI1]\s*([\dOolI]{2,3})\s*d[o0]ne", m))
+                MpVote(H, "done", MpInt(m1)), MpVote(H, "all", MpInt(m2))
+            for _, q in F.rows {
+                hit := MpMerge(rows, q)
+                if (hit.page = pgN - 1 && hit.y != "" && hit.y > q.y)
+                    shift := hit.y - q.y
+                hit.y := q.y, hit.page := pgN
+                if (hit.sure)
+                    lastY[Round(q.y / (40 * R))] := 1
+            }
+            for i, q in F.done {
+                k := MpKey(q) "|" MpFromName(q), done[k] := q
+                if (MpFinish(fin, q, "done"))
+                    lastY[Round((F.doneY[i] + 16 * R) / (40 * R))] := 1
+            }
+            for i, q in F.ready {
+                k := MpKey(q) "|" MpFromName(q), done[k] := q
+                if (MpFinish(fin, q, "ready"))
+                    lastY[Round(F.readyY[i] / (40 * R))] := 1
+            }
+            left := 0
+            for _, q in F.want {
+                if (q.y < 235 * R || q.y > 1080 * R)   ; half faded out at the edge: its turn comes on another page
+                    continue
+                z := Round(q.y / (40 * R))
+                if (!lastY[z] && !lastY[z - 1] && !lastY[z + 1])
+                    left++
+            }
+            if (left = 0)
+                break
+            ShopWait(120)
+        }
+        if (left)
+            bad += left, NavLog(logF, "page " (moved + 1) ": " left " lines could not be read after " n " looks: " SubStr(RegExReplace(IsObject(F) ? F.txt : "", "\s+", " "), 1, 300))
+        place := IsObject(F) ? F.place : ""
+        if (place != "" && place = was) {              ; it did not move
+            still++
+            if (still >= (moved ? 4 : 9))
+                break                                  ; the end of the list (or it can't be scrolled at all)
+        } else {
+            if (was != "")
+                moved++
+            still := 0
+        }
+        was := place
+        ; about two lines further each time
+        if (shift > 0)
+            notch := (shift < 150 * R) ? Min(6, notch + 1) : ((shift > 300 * R) ? Max(1, notch - 1) : notch), shift := 0
+        MpScroll("Down", notch, still)
+        ShopWait(650)
+    }
+    H.missing := MpMissing(rows, done), H.moved := moved, H.fin := []
+    for _, q in fin
+        if (q.n > 1) {
+            q.name := MpTop2(q.vName)
+            if (MpFarm(q.name))
+                H.fin.Push({name: q.name, goal: 1, lead: 1, state: (q.ready >= q.n / 2) ? "ready" : "done"})
+            NavLog(logF, q.name " | " (q.ready >= q.n / 2 ? "ready to claim" : "claimed"))
+        }
+    NavLog(logF, "one sweep: " (moved + 1) " pages, " reads " looks, " rows.Length() " open and " done.Count() " finished lines, " bad " unreadable" (H.missing != "" ? ", not seen: " H.missing : ", all there"))
+    ; the best reading of every line
+    out := []
+    for _, q in rows {
+        q.name := MpTop2(q.vName), q.goal := MpTop2(q.vGoal) + 0, q.unit := MpTop2(q.vUnit)
+        q.lead := MpTop2(q.vCur) + 0
+        if (InStr(q.lead, "."))
+            q.lead := RegExReplace(q.lead, "\.?0+$")
+        nm := MpFromName(q.name)
+        if (q.n < 2 && !(nm && nm = q.goal))           ; seen once and not backed up by its own name: a misread line
+            continue
+        out.Push(q)
+        NavLog(logF, q.name " | " q.lead " / " q.goal " " q.unit "  (read " q.n "x)")
+    }
+    H.doneN := H.HasKey("done") ? MpTop(H, "done") : done.Count(), H.allN := H.HasKey("all") ? MpTop(H, "all") : H.doneN + out.Length()
+    H.luckN := H.HasKey("luck") ? MpTop(H, "luck") : "", H.luckMaxN := H.HasKey("luckMax") ? MpTop(H, "luckMax") : ""
+    NavLog(logF, "done " H.doneN " of " H.allN ", luck +" H.luckN " of +" H.luckMaxN)
+    return out
+}
+
+; turns the mouse wheel over the list. The mouse has to move a little first, or Roblox thinks it is still where the
+; last click was. When nothing moves, other places are tried.
+MpScroll(dir, n, spot) {
+    global R
+    static at := [[1500, 760], [1240, 700], [1500, 589], [1950, 640], [900, 760], [2300, 837]]
+    p := at[Mod(spot, at.Length()) + 1]
+    EnsureRoblox()
+    HoverAt(Round(p[1] * R), Round(p[2] * R))
+    PlaceNap(40)
+    Loop, %n%
+    {
+        DllCall("mouse_event", "UInt", 0x800, "Int", 0, "Int", 0, "Int", (dir = "Up") ? 120 : -120, "UPtr", 0)
+        PlaceNap((n > 10) ? 8 : 30)
+    }
+}
+
+; the milestones this macro works on: placing, walking, jumping, dying in Hell, collecting, playing, crates and presents
+MpFarm(nm) {
+    return RegExMatch(MpKey(nm), "^(place.?blocks?$|walk.?studs?$|jump.?times?$|die.*hell|pick.?up.*blocks?$|play.?for.?hours?$|open.*(crates?|presents?))") ? true : false
+}
+
+; finished lines (claimed, or with a Claim button): counts how often each was read; true from the second time on
+MpFinish(fin, nm, what) {
+    k := MpKey(nm), n := MpFromName(nm), hit := ""
+    for _, p in fin
+        if (p.num = n && Lev(p.key, k) <= 2)
+            hit := p
+    if (!IsObject(hit))
+        hit := {key: k, num: n, n: 0, ready: 0, vName: {}}, fin.Push(hit)
+    hit.n++, hit.ready += (what = "ready")
+    hit.vName["v" nm] := (hit.vName.HasKey("v" nm) ? hit.vName["v" nm] : 0) + 1
+    return hit.n > 1
+}
+
+; which of them were not seen at all, neither open nor finished
+MpMissing(rows, done) {
+    t := ""
+    for _, nm in ["Place 250 blocks", "Place 5,000 blocks", "Place 100K blocks", "Walk 10M studs", "Walk 1 billion studs", "Jump 10,000 times", "Jump 100K times", "Jump 10 million times", "Die 6,666,666 times in Hell", "Pick up 1 million blocks", "Pick up 10 million blocks", "Play for 500 hours", "Play for 1,000 hours", "Play for 5,000 hours"] {
+        k := MpKey(nm), n := MpFromName(nm), hit := false
+        for _, q in rows
+            if (q.goal = n && Lev(q.key, k) <= 2)
+                hit := true
+        for d in done
+            if (SubStr(d, InStr(d, "|") + 1) = n && Lev(SubStr(d, 1, InStr(d, "|") - 1), k) <= 2)
+                hit := true
+        if (!hit)
+            t .= (t = "" ? "" : ", ") nm
+    }
+    return t
+}
+
+MpVote(H, k, v) {
+    if (!IsObject(H[k]))
+        H[k] := {}
+    H[k]["v" v] := (H[k].HasKey("v" v) ? H[k]["v" v] : 0) + 1
+}
+
+MpTop(H, k) {
+    return MpTop2(H[k])
+}
+
+MpTop2(o) {
+    top := "", n := 0
+    for v, c in o
+        if (c > n)
+            top := v, n := c
+    return SubStr(top, 2)
+}
+
+; one look at the list: unfinished lines (gold number / white number) and finished ones
+MpFrame(sc := 0.8, md := 3) {
+    global R
+    X0 := 640 * R, Y0 := 130 * R
+    OcrRegion(X0, Y0, 1270 * R, 1060 * R, sc * ((R > 0.85) ? 1 : 1.6), md, words)
+    if (!words.Length())
+        return ""
+    g := ShopGrab(1560 * R, Y0, 350 * R, 1060 * R, buf)
+    if (!IsObject(g))
+        return ""
+    ; the gold numbers: one group per line
+    st := Max(2, Round(3 * R)), grp := [], grn := [], y := 0
+    while (y < g.h) {
+        x := 0, off := y * g.w, a := -1, b := -1, n := 0, n2 := 0, a2 := -1, b2 := -1
+        while (x < g.w) {
+            c := NumGet(buf, (off + x) * 4, "UInt")
+            if ((c >> 16 & 255) > 200 && (c & 255) < 110 && (c >> 8 & 255) > 110 && (c >> 16 & 255) - (c & 255) > 120)
+                a := (a < 0) ? x : a, b := x, n++
+            else if ((c >> 8 & 255) > 215 && (c & 255) < 150 && (c >> 8 & 255) - (c >> 16 & 255) > 35)
+                a2 := (a2 < 0) ? x : a2, b2 := x, n2++ ; the green Claimed
+            x += st
+        }
+        if (n2 > 2) {
+            k := grn.Length()
+            if (k && y - grn[k].y1 <= 9 * R)
+                grn[k].y1 := y, grn[k].a := Min(grn[k].a, a2), grn[k].b := Max(grn[k].b, b2)
+            else
+                grn.Push({y0: y, y1: y, a: a2, b: b2})
+        }
+        if (n > 1) {
+            k := grp.Length()
+            if (k && y - grp[k].y1 <= 9 * R)
+                grp[k].y1 := y, grp[k].a := Min(grp[k].a, a), grp[k].b := Max(grp[k].b, b)
+            else
+                grp.Push({y0: y, y1: y, a: a, b: b})
+        }
+        y += st
+    }
+    F := {rows: [], done: [], doneY: [], ready: [], readyY: [], txt: "", want: [], place: ""}
+    ; the green Claim button at the far right: done, but not claimed yet
+    g3 := ShopGrab(2170 * R, Y0, 190 * R, 1060 * R, buf3), y := 0, hit0 := -1
+    while (IsObject(g3) && y < g3.h) {
+        x := 0, off := y * g3.w, n := 0, all := 0
+        while (x < g3.w) {
+            c := NumGet(buf3, (off + x) * 4, "UInt"), all++
+            n += ((c >> 8 & 255) > 175 && (c & 255) < 175 && (c >> 8 & 255) - (c & 255) > 60 && (c >> 8 & 255) - (c >> 16 & 255) > 20)
+            x += st
+        }
+        if (n > 0.55 * all)
+            hit0 := (hit0 < 0) ? y : hit0, hit1 := y
+        if (hit0 >= 0 && (n <= 0.55 * all && y - hit1 > 34 * R || y + st >= g3.h)) {
+            if (hit1 - hit0 > 34 * R && hit1 - hit0 < 90 * R) {
+                cy := g3.y + (hit0 + hit1) / 2, nm := ""
+                F.want.Push({y: cy, claimed: true}), F.place .= "c" Round(cy / (6 * R)) ","
+                for _, w2 in MpLineWords(words, cy)
+                    if (w2.x + w2.w < 1575 * R)
+                        nm .= (nm = "" ? "" : " ") w2.t
+                nm := MpName(nm)
+                if (StrLen(nm) >= 5)
+                    F.ready.Push(nm), F.readyY.Push(cy)
+            }
+            hit0 := -1
+        }
+        y += st
+    }
+    for _, q in grn
+        if (q.y1 - q.y0 > 18 * R && q.b - q.a > 215 * R)
+            F.want.Push({y: g.y + (q.y0 + q.y1) / 2, claimed: true}), F.place .= Round((g.y + q.y0) / (6 * R)) ","
+    F.txt := PresLine("", words)
+    for _, q in grp {
+        if (q.y1 - q.y0 < 18 * R)
+            continue
+        F.want.Push({y: g.y + (q.y0 + q.y1) / 2, claimed: false}), F.place .= Round((g.y + q.y0) / (6 * R)) ","
+        cy := g.y + (q.y0 + q.y1) / 2, xa := g.x + q.a, xb := g.x + q.b
+        nm := "", cu := "", gl := "", first := true
+        for _, wd in MpLineWords(words, cy) {
+            mid := wd.x + wd.w / 2, t := wd.t
+            if (wd.x + wd.w < xa - 8 * R && mid < 1575 * R)
+                nm .= (nm = "" ? "" : " ") t
+            else if (wd.x < xb && wd.x + wd.w > xb + 24 * R) {          ; "59/250" read as one word
+                p := InStr(t, "/")
+                if (p)
+                    cu .= SubStr(t, 1, p - 1), gl .= SubStr(t, p + 1), first := false
+                else
+                    cu .= t
+            } else if (mid <= xb + 6 * R)
+                cu .= t
+            else if (mid < 1905 * R) {
+                if (first && (RegExMatch(t, "^[/|\\lI1]$") || (wd.w < 24 * R && StrLen(t) = 1 && !RegExMatch(t, "\d")))) {
+                    first := false                     ; the / in between
+                    continue
+                }
+                first := false, gl .= RegExReplace(t, "^[/|\\]")
+            }
+        }
+        cv := MpNum(cu, u1), gv := MpNum(gl, u2)
+        nm := MpName(nm)
+        if (cv = "" || StrLen(nm) < 5)
+            continue
+        ng := MpFromName(nm)
+        if (gv = "" || (ng && gv != ng && Abs(ng - gv) / ng < 0.95 && MpKeyLike(ng, gv)))
+            gv := ng
+        if (!gv || cv > gv * 1.001)
+            continue
+        F.rows.Push({name: nm, cur: cv, goal: gv, unit: (u1 = "h" || u2 = "h") ? "h" : "", y: cy, w: (ng = gv) ? 3 : 1})
+    }
+    ; finished lines say Claimed (or have a button to claim) instead
+    for _, wd in words {
+        if (wd.x < 1560 * R || !RegExMatch(wd.t, "i)^[^a-z]*c[l1i]a[il1]m"))
+            continue
+        nm := ""
+        for _, w2 in MpLineWords(words, wd.y + wd.h / 2)
+            if (w2.x + w2.w < 1575 * R)
+                nm .= (nm = "" ? "" : " ") w2.t
+        nm := MpName(RegExReplace(nm, "i)\+?\s*\d\s*%\s*Luck.*$"))
+        if (StrLen(nm) >= 5)
+            F.done.Push(nm), F.doneY.Push(wd.y)
+    }
+    return F
+}
+
+; digits that only differ in one place (so one of the two was misread)
+MpKeyLike(a, b) {
+    return StrLen(Round(a)) > 3 && Lev(Round(a) "", Round(b) "") <= 2
+}
+
+MpLineWords(words, cy) {
+    global R
+    L := []
+    for _, wd in words {
+        if (Abs(wd.y + wd.h / 2 - cy) > 26 * R)
+            continue
+        i := L.Length() + 1
+        while (i > 1 && L[i - 1].x > wd.x)
+            i--
+        L.InsertAt(i, wd)
+    }
+    return L
+}
+
+MpName(t) {
+    ; "IO million", "l,OOO", "IOOK": letters that look like digits, in words that are nothing but digits
+    o := ""
+    for _, w in StrSplit(t, " ") {
+        if (RegExMatch(w, "^[IlO|\d][IlOo|\d]*([,.][IlOo|\d]+)*[KMB]?$"))
+            w := RegExReplace(RegExReplace(w, "[Oo]", "0"), "[Il|]", "1")
+        o .= (o = "" ? "" : " ") w
+    }
+    t := RegExReplace(o, "\bColden\b", "Golden")
+    t := RegExReplace(t, "[^A-Za-z0-9 ,.'&!%+-]"), t := RegExReplace(t, "\s+", " "), t := RegExReplace(t, "(\d)\s*,\s*(\d{3})", "$1,$2")
+    return Trim(RegExReplace(t, "^[^A-Za-z]+"), " ,.'-")
+}
+
+MpInt(t) {
+    return RegExReplace(RegExReplace(t, "[Oo]", "0"), "[lI]", "1")
+}
+
+; "8,533" / "217.3K" / "10M" / "101.5 h" -> the number
+MpNum(t, ByRef unit := "") {
+    unit := ""
+    t := RegExReplace(t, "\s"), t := RegExReplace(t, "[Oo]", "0"), t := RegExReplace(t, "[lI|]", "1"), t := RegExReplace(t, "(?<=[\d.,])S(?=[\d.,]|$)|^S(?=[\d.,])", "5")
+    if (!RegExMatch(t, "^[^\d]*(\d[\d.,]*)([KMBTh]?)", m))
+        return ""
+    n := RTrim(m1, ".,"), mul := {K: 1000, M: 1000000, B: 1000000000, T: 1000000000000}
+    if (m2 = "h")
+        unit := "h", n := StrReplace(n, ",", ".")
+    else if (m2 != "")
+        n := RegExMatch(n, "^\d{1,3}(,\d{3})+$") ? StrReplace(n, ",") : StrReplace(n, ",", ".")
+    else if (!RegExMatch(n, "^\d+[.,]\d{1,2}$"))
+        n := RegExReplace(n, "[.,]")                   ; whole numbers: dots and commas only separate thousands
+    n := StrReplace(n, ",", ".")
+    if (!RegExMatch(n, "^\d+(\.\d+)?$"))
+        return ""
+    n := (m2 != "" && m2 != "h") ? n * mul[m2] : n + 0
+    return (Abs(n - Round(n)) < 0.0001) ? Round(n) : Round(n, 1)
+}
+
+; the goal as written in the name: "Jump 10 million times" -> 10000000 (0 = no number in it)
+MpFromName(nm) {
+    static mul := {k: 1000, m: 1000000, b: 1000000000, thousand: 1000, million: 1000000, billion: 1000000000, trillion: 1000000000000}
+    if (!RegExMatch(nm, "i)(\d[\d,.]*)\s*(thousand|million|billion|trillion|[KMB]\b)?", m))
+        return 0
+    n := (m2 != "") ? StrReplace(m1, ",", ".") : RegExReplace(m1, "[.,]")
+    n := RTrim(n, ".")
+    if (!RegExMatch(n, "^\d+(\.\d+)?$"))
+        return 0
+    StringLower, u, m2
+    return Round(n * (u != "" ? mul[u] : 1))
+}
+
+; only the letters of a name (numbers are often misread or written differently)
+MpKey(nm) {
+    StringLower, k, nm
+    k := RegExReplace(k, "\d[\d,.]*\s*(thousand|million|billion|trillion|[kmb]\b)?")
+    return RegExReplace(k, "[^a-z]")
+}
+
+MpMerge(rows, q) {
+    k := MpKey(q.name), hit := ""
+    for _, p in rows
+        if (p.goal = q.goal && Abs(StrLen(p.key) - StrLen(k)) <= 2 && Lev(p.key, k) <= 2) {
+            hit := p
+            break
+        }
+    if (!IsObject(hit))
+        hit := {agree: {}, key: k, goal: q.goal, n: 0, y: "", lastF: 0, vName: {}, vGoal: {}, vCur: {}, vUnit: {}}, rows.Push(hit)
+    hit.n++, z := q.cur "|" q.goal, hit.agree[z] := (hit.agree.HasKey(z) ? hit.agree[z] : 0) + 1
+    hit.sure := hit.agree[z] >= 2                      ; the same numbers twice: that is right
+    for _, z in [["vName", q.name], ["vGoal", q.goal], ["vCur", q.cur], ["vUnit", q.unit]]
+        hit[z[1]]["v" z[2]] := (hit[z[1]].HasKey("v" z[2]) ? hit[z[1]]["v" z[2]] : 0) + q.w
+    return hit
+}
+
+; ---------- comparing with the check before ----------
+MpLoad() {
+    W := {t: 0, rows: []}
+    t := ""
+    try FileRead, t, *P65001 %A_ScriptDir%\BMR_milestones.txt
+    Loop, Parse, t, `n, `r
+    {
+        p := StrSplit(A_LoopField, A_Tab)
+        if (A_Index = 1)
+            W.t := RegExMatch(p[1], "^\d+$") ? p[1] + 0 : 0
+        else if (p.Length() >= 3)
+            W.rows.Push({goal: p[1] + 0, lead: p[2] + 0, key: MpKey(MpName(p[3]))})
+    }
+    return W
+}
+
+MpSave(rows, now) {
+    t := now "`n"
+    for _, q in rows
+        t .= q.goal A_Tab q.lead A_Tab q.name "`n"
+    f := A_ScriptDir "\BMR_milestones.txt"
+    try FileDelete, %f%
+    FileAppend, %t%, %f%, UTF-8-RAW
+}
+
+; q.gain ("" = first time), q.eta in seconds ("" = not moving)
+MpCompare(rows, W, now) {
+    secs := W.t ? now - W.t : 0, less := 0, n := 0
+    for _, q in rows {
+        q.gain := "", q.eta := "", q.old := ""
+        for _, p in W.rows
+            if (p.goal = q.goal && Lev(p.key, q.key) <= 2)
+                q.old := p.lead
+        if (q.old != "")
+            n++, less += (q.lead < q.old)
+    }
+    other := n && less > n / 2                         ; most went down: another account
+    for _, q in rows {
+        if (q.old = "" || other || secs < 20)
+            continue
+        if (q.lead < q.old) {                          ; these never go down, so this reading (or the last) was wrong
+            for v, c in q.vCur
+                if (SubStr(v, 2) + 0 >= q.old)
+                    q.lead := SubStr(v, 2) + 0
+            if (q.lead < q.old)
+                continue
+        }
+        q.gain := q.lead - q.old
+        if (q.gain > 0)
+            q.eta := (q.goal - q.lead) / (q.gain / secs)
+    }
+}
+
+; moving ones first, the soonest done on top; then the rest by how far they are
+MpOrder(rows) {
+    n := rows.Length()
+    Loop, % n - 1
+    {
+        i := A_Index + 1
+        while (i > 1 && MpBefore(rows[i], rows[i - 1]))
+            q := rows[i], rows[i] := rows[i - 1], rows[i - 1] := q, i--
+    }
+}
+
+MpBefore(a, b) {
+    if ((a.eta != "") != (b.eta != ""))
+        return a.eta != ""
+    return (a.eta != "") ? a.eta < b.eta : a.lead / a.goal > b.lead / b.goal
+}
+
+MpFmt(n, unit := "") {
+    if (unit = "h" || n != Round(n))
+        return ((n >= 1000) ? Commas(Round(n)) : RegExReplace(Round(n, 1), "\.0$")) (unit = "h" ? " h" : "")
+    n := Round(n)
+    for _, z in [[1000000000000, "T"], [1000000000, "B"], [1000000, "M"]]
+        if (n >= z[1])
+            return RegExReplace(Round(n / z[1], 2), "\.?0+$") z[2]
+    return Commas(n)
+}
+
+MpPct(v) {
+    if (v <= 0)
+        return "0%"
+    d := (v >= 10) ? 1 : ((v >= 1) ? 2 : ((v >= 0.1) ? 3 : ((v >= 0.001) ? 4 : 0)))
+    if (!d)
+        return "<0.001%"
+    t := Round(v, d)
+    return (InStr(t, ".") ? RegExReplace(t, "\.?0+$") : t) "%"
+}
+
+MpEta(s) {
+    if (s < 60)
+        return "under a minute"
+    if (s < 3600)
+        return "about " Round(s / 60) " min"
+    if (s < 172800)
+        return "about " Floor(s / 3600) "h " Mod(Round(s / 60), 60) "m"
+    if (s < 5184000)
+        return "about " Round(s / 86400) " days"
+    if (s < 63072000)
+        return "about " Round(s / 2629800) " months"
+    y := s / 31557600
+    return (y > 9999) ? "10,000+ years" : "about " ((y < 10) ? Round(y, 1) : Commas(Round(y))) " years"
+}
+
+MpSpan(s) {
+    return (s < 5400) ? Max(1, Round(s / 60)) " minutes" : ((s < 172800) ? Round(s / 3600, 1) " hours" : Round(s / 86400) " days")
+}
+
+; ---------- the Discord message ----------
+MpHook(rows, H, secs, f) {
+    pic := FileExist(f) ? true : false, move := 0, d := "", best := ""
+    for _, q in rows {
+        if (q.eta != "") {
+            move++
+            if (move <= 5)
+                d .= "**" q.name "**`n" MpBar(q.lead / q.goal) " " MpPct(100 * q.lead / q.goal) " (+" MpPct(100 * q.gain / q.goal) "), " MpEta(q.eta) "`n"
+        }
+    }
+    if (!secs)
+        d := "First check. The next page shows what changed and how long each one will take."
+    else if (d = "")
+        d := "Nothing moved in the last " MpSpan(secs) "."
+    else
+        d := "Closest to done at the current speed:`n`n" d
+    fl := HookField("\u2705 Finished", H.doneN " of " H.allN, true, true)
+    fl .= "," HookField("\ud83c\udf40 Luck", (H.luckN != "") ? "+" H.luckN (H.luckMaxN != "" ? " of +" H.luckMaxN : "") : "Unknown", true, true)
+    fl .= "," HookField("\ud83d\udcc8 Moved", secs ? move " in " MpSpan(secs) : "First check", true, true)
+    rl := ""
+    for _, q in H.fin
+        if (q.state = "ready")
+            rl .= (rl = "" ? "" : ", ") q.name
+    if (rl != "")
+        d := "**Ready to claim!** " rl "`n`n" d
+    if (H.missing != "")
+        d .= "`n-# Could not be read: " H.missing
+    json := HookPayload("\ud83c\udfc6 Milestone Progress", d, 16757760, fl, "", "", true, false, pic)
+    QueueHook(json, "Milestone progress", false, pic ? f : "")
+}
+
+MpBar(v) {
+    n := Min(12, Max(v > 0 ? 1 : 0, Floor(v * 12))), t := ""
+    Loop, 12
+        t .= Chr(A_Index <= n ? 0x25B0 : 0x25B1)
+    return t
+}
+
+; ---------- the picture ----------
+MpDraw(rows, H, secs, f) {
+    global IconFile
+    GdipStart()
+    A0 := [], A1 := [], A2 := [], A3 := []
+    for _, q in H.fin
+        (q.state = "ready") ? A0.Push(q) : A3.Push(q)
+    for _, q in rows
+        (q.eta != "") ? A1.Push(q) : A2.Push(q)
+    cols := (rows.Length() + H.fin.Length() > 24) ? 3 : 2, cw := 600, gap := 16, M := 36, ch := 112
+    WW := M * 2 + cols * cw + (cols - 1) * gap, HH := 214
+    for i, L in [A0, A1, A2, A3]
+        if (L.Length())
+            HH += 58 + Ceil(L.Length() / cols) * ((i = 4 ? 88 : ch) + gap)
+    HH += 20, pB := 0, G := 0
+    DllCall("gdiplus\GdipCreateBitmapFromScan0", "Int", WW, "Int", HH, "Int", 0, "Int", 0x26200A, "Ptr", 0, "Ptr*", pB)
+    DllCall("gdiplus\GdipGetImageGraphicsContext", "Ptr", pB, "Ptr*", G)
+    DllCall("gdiplus\GdipSetSmoothingMode", "Ptr", G, "Int", 4), DllCall("gdiplus\GdipSetTextRenderingHint", "Ptr", G, "Int", 4), DllCall("gdiplus\GdipSetInterpolationMode", "Ptr", G, "Int", 7)
+    MpBox(G, -2, -2, WW + 4, HH + 4, 0, 0xFF0B0D1F, 0xFF161A3D, 1)
+    ; header
+    x := M
+    if (FileExist(IconFile)) {
+        ic := 0
+        DllCall("gdiplus\GdipCreateBitmapFromFile", "WStr", IconFile, "Ptr*", ic)
+        if (ic) {
+            DllCall("gdiplus\GdipDrawImageRectI", "Ptr", G, "Ptr", ic, "Int", M, "Int", 30, "Int", 84, "Int", 84)
+            DllCall("gdiplus\GdipDisposeImage", "Ptr", ic), x := M + 104
+        }
+    }
+    MpText(G, "Milestone progress", x, 26, 900, 46, 0xFFFFFFFF, true)
+    FormatTime, when,, d MMM yyyy, HH:mm
+    MpText(G, when (secs ? "   |   change over the last " MpSpan(secs) : "   |   first check"), x, 82, 1000, 23, 0xFFA3ABD6)
+    MpText(G, H.doneN " / " H.allN " finished", WW - M - 700, 30, 700, 36, 0xFFFFD257, true, 2)
+    if (H.luckN != "")
+        MpText(G, "+" H.luckN " luck" (H.luckMaxN != "" ? " of +" H.luckMaxN : ""), WW - M - 700, 80, 700, 23, 0xFF7DF0A0, false, 2)
+    MpBox(G, M, 136, WW - 2 * M, 26, 13, 0xFF23284F, 0xFF23284F)
+    bw := Round((WW - 2 * M) * Min(1, H.doneN / Max(1, H.allN)))
+    if (bw > 26)
+        MpBox(G, M, 136, bw, 26, 13, 0xFFFF9A1F, 0xFFFFE14D)
+    ; the milestones
+    y := 186
+    for i, L in [A0, A1, A2, A3] {
+        if (!L.Length())
+            continue
+        hh := (i = 4) ? 88 : ch
+        MpText(G, ["Ready to claim!", "Moving now", secs ? "No change this time" : "Your milestones", "Complete"][i], M, y + 10, 800, 27, [0xFFFFD257, 0xFF4FF0A8, 0xFF8790C2, 0xFF7DF0A0][i], true)
+        y += 58
+        for j, q in L {
+            cx := M + Mod(j - 1, cols) * (cw + gap), cy := y + (j - 1) // cols * (hh + gap)
+            if (i = 1 || i = 4)
+                MpDone(G, q, cx, cy, cw, hh)
+            else
+                MpCard(G, q, cx, cy, cw, hh, i = 2)
+        }
+        y += Ceil(L.Length() / cols) * (hh + gap)
+    }
+    VarSetCapacity(clsid, 16, 0), DllCall("ole32\CLSIDFromString", "WStr", "{557CF406-1A04-11D3-9A73-0000F81EF32E}", "Ptr", &clsid)
+    DllCall("gdiplus\GdipDeleteGraphics", "Ptr", G)
+    rc := DllCall("gdiplus\GdipSaveImageToFile", "Ptr", pB, "WStr", f, "Ptr", &clsid, "Ptr", 0)
+    DllCall("gdiplus\GdipDisposeImage", "Ptr", pB)
+    return rc = 0
+}
+
+; a finished milestone: "Ready to claim!" or "Complete"
+MpDone(G, q, x, y, w, h) {
+    rdy := (q.state = "ready"), c1 := rdy ? 0xFF3A3413 : 0xFF16302E
+    MpBox(G, x, y, w, h, 14, c1, c1)
+    MpText(G, q.name, x + 20, y + 13, w - 230, 25, rdy ? 0xFFFFFFFF : 0xFFC4CAEE, true)
+    if (rdy) {
+        MpBox(G, x + 20, y + 50, w - 40, 16, 8, 0xFFFF9A1F, 0xFFFFE14D)
+        MpText(G, "100%", x + w - 160, y + 13, 140, 25, 0xFFFFD257, true, 2)
+        MpText(G, "Ready to claim!", x + 20, y + 74, 300, 21, 0xFFFFD257, true)
+        MpText(G, "Quests, Milestones", x + w - 300, y + 74, 280, 20, 0xFFA3ABD6, false, 2)
+    } else {
+        MpText(G, "Complete", x + w - 210, y + 13, 190, 25, 0xFF7DF0A0, true, 2)
+        MpBox(G, x + 20, y + 53, w - 40, 16, 8, 0xFF2EA56E, 0xFF7DF0A0)
+    }
+}
+
+MpCard(G, q, x, y, w, h, moving) {
+    v := Min(1, q.lead / q.goal), pc := MpPct(100 * v)
+    MpBox(G, x, y, w, h, 14, moving ? 0xFF1F2558 : 0xFF181C40, moving ? 0xFF1F2558 : 0xFF181C40)
+    MpText(G, q.name, x + 20, y + 13, w - 180, 25, moving ? 0xFFFFFFFF : 0xFFC4CAEE, true)
+    MpText(G, pc, x + w - 160, y + 13, 140, 25, (v >= 0.75) ? 0xFFFFD257 : (moving ? 0xFF9FB0FF : 0xFF8790C2), true, 2)
+    ; bar: what was there before, and the new part in green
+    ex := x + 20, bw := w - 40, ey := y + 50, n := Round(bw * v)
+    MpBox(G, ex, ey, bw, 16, 8, 0xFF2B315F, 0xFF2B315F)
+    if (moving && n < 14)
+        n := 14
+    if (v > 0) {
+        n := Max(16, n), g1 := moving ? Max(8, Round(bw * q.gain / q.goal)) : 0
+        if (moving)
+            MpBox(G, ex, ey, n, 16, 8, 0xFF2EE58E, 0xFF8CFFC4)
+        if (n - g1 >= 16)
+            MpBox(G, ex, ey, n - g1, 16, 8, moving ? 0xFF5B6BFF : 0xFF4A5296, (v >= 0.75) ? 0xFFFFC04D : (moving ? 0xFFB07BFF : 0xFF6D76BD))
+    }
+    a := MpFmt(q.lead, q.unit) " / " MpFmt(q.goal, q.unit)
+    MpText(G, a, x + 20, y + 74, 260, 20, 0xFFA3ABD6)
+    if (moving) {
+        MpText(G, "+" MpFmt(q.gain, q.unit) "  (+" MpPct(100 * q.gain / q.goal) ")", x + 20 + MpWide(G, a, 20) + 12, y + 74, 260, 20, 0xFF4FF0A8, true)
+        MpText(G, MpEta(q.eta), x + w - 240, y + 74, 220, 20, 0xFFFFFFFF, false, 2)
+    }
+}
+
+; rounded box with a colour run (left to right, or top to bottom)
+MpBox(G, x, y, w, h, rad, c1, c2, down := 0) {
+    VarSetCapacity(rc, 16, 0), NumPut(x - 1, rc, 0, "Int"), NumPut(y - 1, rc, 4, "Int"), NumPut(w + 2, rc, 8, "Int"), NumPut(h + 2, rc, 12, "Int")
+    br := 0, pa := 0
+    DllCall("gdiplus\GdipCreateLineBrushFromRectI", "Ptr", &rc, "UInt", c1, "UInt", c2, "Int", down ? 1 : 0, "Int", 3, "Ptr*", br)
+    if (rad < 1)
+        DllCall("gdiplus\GdipFillRectangleI", "Ptr", G, "Ptr", br, "Int", x, "Int", y, "Int", w, "Int", h)
+    else {
+        d := Min(2 * rad, h, w)
+        DllCall("gdiplus\GdipCreatePath", "Int", 0, "Ptr*", pa)
+        for _, z in [[x, y, 180], [x + w - d, y, 270], [x + w - d, y + h - d, 0], [x, y + h - d, 90]]
+            DllCall("gdiplus\GdipAddPathArcI", "Ptr", pa, "Int", z[1], "Int", z[2], "Int", d, "Int", d, "Float", z[3], "Float", 90)
+        DllCall("gdiplus\GdipClosePathFigure", "Ptr", pa)
+        DllCall("gdiplus\GdipFillPath", "Ptr", G, "Ptr", br, "Ptr", pa), DllCall("gdiplus\GdipDeletePath", "Ptr", pa)
+    }
+    DllCall("gdiplus\GdipDeleteBrush", "Ptr", br)
+}
+
+MpFont(size, bold) {
+    static fam := 0, F := {}
+    if (!fam)
+        for _, n in ["Segoe UI", "Arial", "Tahoma", "Verdana"]
+            if (DllCall("gdiplus\GdipCreateFontFamilyFromName", "WStr", n, "Ptr", 0, "Ptr*", fam) = 0 && fam)
+                break
+    k := Round(size, 1) "|" (bold ? 1 : 0)
+    if (!F.HasKey(k)) {
+        o := 0
+        DllCall("gdiplus\GdipCreateFont", "Ptr", fam, "Float", size, "Int", bold ? 1 : 0, "Int", 2, "Ptr*", o)
+        if (!o)                                        ; no bold version
+            DllCall("gdiplus\GdipCreateFont", "Ptr", fam, "Float", size, "Int", 0, "Int", 2, "Ptr*", o)
+        F[k] := o
+    }
+    return F[k]
+}
+
+MpWide(G, t, size, bold := false) {
+    VarSetCapacity(ra, 16, 0), NumPut(4000, ra, 8, "Float"), NumPut(200, ra, 12, "Float"), VarSetCapacity(rb, 16, 0)
+    DllCall("gdiplus\GdipMeasureString", "Ptr", G, "WStr", t, "Int", -1, "Ptr", MpFont(size, bold), "Ptr", &ra, "Ptr", 0, "Ptr", &rb, "Ptr", 0, "Ptr", 0)
+    return NumGet(rb, 8, "Float")
+}
+
+; one line of text; made smaller when it does not fit. where: 0 left, 2 right
+MpText(G, t, x, y, w, size, colr, bold := false, where := 0) {
+    s1 := size
+    while (s1 > 10 && MpWide(G, t, s1, bold) > w)
+        s1 -= 1
+    tw := MpWide(G, t, s1, bold), br := 0
+    DllCall("gdiplus\GdipCreateSolidFill", "UInt", colr, "Ptr*", br)
+    VarSetCapacity(ra, 16, 0), NumPut(where ? x + w - tw : x - 4, ra, 0, "Float"), NumPut(y + (size - s1) / 2, ra, 4, "Float"), NumPut(4000, ra, 8, "Float"), NumPut(200, ra, 12, "Float")
+    DllCall("gdiplus\GdipDrawString", "Ptr", G, "WStr", t, "Int", -1, "Ptr", MpFont(s1, bold), "Ptr", &ra, "Ptr", 0, "Ptr", br)
+    DllCall("gdiplus\GdipDeleteBrush", "Ptr", br)
+}
+
+; ------------------------------ LIST OF RARE BLOCKS PER BIOME (Stats tab) ------------------------------
+; BMR_finds.txt: time, biome, block, rarity. Tests are never written here.
+FindsFile() {
+    return A_ScriptDir "\BMR_finds.txt"
+}
+
+; the first time: finds from before this list existed come from BMR.log. Their biome was not saved.
+FindsLoad() {
+    global Finds
+    Finds := [], f := FindsFile()
+    if (!FileExist(f)) {
+        t := ""
+        try FileRead, t, %A_ScriptDir%\BMR.log
+        o := ""
+        Loop, Parse, t, `n, `r
+            if (RegExMatch(A_LoopField, "^(\d{14}) - rare find: (.+?) \((1/[\d,]+)\)", m))
+                o .= m1 A_Tab "?" A_Tab m2 A_Tab m3 "`n"
+        try FileAppend, %o%, %f%, UTF-8-RAW
+    }
+    t := ""
+    try FileRead, t, *P65001 %f%
+    Loop, Parse, t, `n, `r
+    {
+        p := StrSplit(A_LoopField, A_Tab)
+        if (p.Length() >= 4 && RegExMatch(p[1], "^\d{14}$"))
+            Finds.Push({t: p[1], b: p[2], n: p[3], r: p[4]})
+    }
+}
+
+FindsAdd(block, rarity) {
+    global Finds, CurBiome
+    q := {t: A_Now, b: (CurBiome != "") ? CurBiome : "?", n: block, r: rarity}
+    Finds.Push(q)
+    try FileAppend, % q.t A_Tab q.b A_Tab q.n A_Tab q.r "`n", % FindsFile(), UTF-8-RAW
+}
+
+; how many blocks of 1 in 1,000,000 or rarer, per biome
+FindsJson() {
+    global Finds, BiomeKeys
+    C := {"?": 0}, t := ""
+    for _, k in BiomeKeys
+        C[k] := 0
+    for _, q in Finds
+        if (RegExReplace(SubStr(q.r, 3), "\D") + 0 >= 1000000)
+            C[C.HasKey(q.b) ? q.b : "?"]++
+    for k, n in C
+        t .= (t = "" ? "" : ",") """" k """:" n
+    return "{" t "}"
+}
+
+; the list for the window, newest first
+UI_GetFinds(k) {
+    global Finds
+    t := "", n := 0, i := Finds.Length()
+    while (i > 0 && n < 400) {
+        q := Finds[i], i--
+        if (q.b = k)
+            n++, t .= (t = "" ? "" : ",") "[""" q.t """,""" JsonEsc(q.n) """,""" JsonEsc(q.r) """]"
+    }
+    return "[" t "]"
+}
+; ------------------------------ RARE FINDS: HELP FOR OTHER PCS ------------------------------
+; What stops rare finds from being noticed, in words for the Webhook tab ("" = everything is fine)
+RareProblem() {
+    global PlayerName, Opt, RareSelf
+    if (!HookValid())
+        return "Add your webhook first."
+    if (PlayerName = "")
+        return "Type your Roblox name above, or BMR can't tell which finds are yours."
+    if (RegExReplace(PlayerName, "[^A-Za-z0-9]") = "")
+        return "BMR can only read normal letters and numbers. Add your username too."
+    if (!(Opt["msgs_master"] && Opt["msg_rareblock"]) && !(Opt["pings_master"] && Opt["ping_rareblock"]))
+        return "Rare blocks are switched off in the Alerts tab."
+    if (RareSelf = "noocr")
+        return "Windows can't read text on this PC. In Windows Settings, Language, add English (United States)."
+    WinGetPos, wx, wy, ww, wh, ahk_exe RobloxPlayerBeta.exe
+    if (ww > 300 && wx > -30000 && (wx + ww / 2 < 0 || wx + ww / 2 > A_ScreenWidth || wy + wh / 2 < 0 || wy + wh / 2 > A_ScreenHeight))
+        return "Roblox is not on your main screen. Move it there."
+    if (RareSelf = "name")
+        return "Windows can't read your name well. Add your username too, with a comma."
+    return ""
+}
+
+; draws the game's message with your own name and reads it back, so a problem shows up before a find is missed
+RareSelfLabel:
+    if (ocrBusy) {
+        SetTimer, RareSelfLabel, -1500
+        return
+    }
+    RareSelfTest()
+return
+
+RareSelfTest() {
+    global RareSelf, RareSelfFor, PlayerName, OcrLang
+    f := A_Temp "\bmr_selftest.png", nm := (PlayerName = "") ? "Player" : Trim(StrSplit(PlayerName, [",", ";"])[1])
+    try {
+        GdipStart(), pB := 0, G := 0
+        DllCall("gdiplus\GdipCreateBitmapFromScan0", "Int", 1300, "Int", 120, "Int", 0, "Int", 0x26200A, "Ptr", 0, "Ptr*", pB)
+        DllCall("gdiplus\GdipGetImageGraphicsContext", "Ptr", pB, "Ptr*", G)
+        MpBox(G, -2, -2, 1304, 124, 0, 0xFF101018, 0xFF101018)
+        DllCall("gdiplus\GdipSetTextRenderingHint", "Ptr", G, "Int", 4)
+        MpText(G, "MOONLIT JUST SPAWNED FOR " Format("{:U}", nm) " [1/29,530,000]", 20, 36, 1260, 34, 0xFFFFFFFF, true)
+        VarSetCapacity(clsid, 16, 0), DllCall("ole32\CLSIDFromString", "WStr", "{557CF406-1A04-11D3-9A73-0000F81EF32E}", "Ptr", &clsid)
+        DllCall("gdiplus\GdipDeleteGraphics", "Ptr", G)
+        DllCall("gdiplus\GdipSaveImageToFile", "Ptr", pB, "WStr", f, "Ptr", &clsid, "Ptr", 0), DllCall("gdiplus\GdipDisposeImage", "Ptr", pB)
+        t := Ocr(f, ws, good)
+        if (!good)
+            RareSelf := "noocr"
+        else
+            RareSelf := (ParseRare(FixSpawned(t), b1, who, r1) && NameMatch(who, nm)) ? "ok" : "name"
+    } catch
+        RareSelf := "noocr"
+    if (RareSelf != RareSelfFor) {
+        RareSelfFor := RareSelf
+        DebugLog("rare find self test: " (RareSelf = "ok" ? "ok" : (RareSelf = "name" ? "the name '" nm "' was read as: " RegExReplace(t, "\s+", " ") : "Windows text reading does not work")) ", language " (OcrLang != "" ? OcrLang : "?"))
+    }
+}
+
+; Windows reads text in the language of the PC. On a PC in, say, Russian or Turkish the English messages of the game are
+; misread, so English is used whenever it is installed.
+OcrEnglish(statics, engine) {
+    global OcrLang
+    OcrLang := ""
+    try {
+        if (engine) {
+            lg := 0, hs := 0, n := 0
+            DllCall(NumGet(NumGet(engine + 0) + 7 * A_PtrSize), "Ptr", engine, "Ptr*", lg)      ; get_RecognizerLanguage
+            if (lg) {
+                DllCall(NumGet(NumGet(lg + 0) + 6 * A_PtrSize), "Ptr", lg, "Ptr*", hs)          ; get_LanguageTag
+                p := DllCall("combase\WindowsGetStringRawBuffer", "Ptr", hs, "UInt*", n, "Ptr")
+                OcrLang := StrGet(p, n, "UTF-16")
+                DllCall("combase\WindowsDeleteString", "Ptr", hs), ObjRelease(lg)
+            }
+            if (SubStr(OcrLang, 1, 2) = "en")
+                return engine
+        }
+        fac := 0
+        if (!WinRtFactory("Windows.Globalization.Language", "{9B0252AC-0C27-44F8-B792-9793FB66C63E}", fac))
+            return engine
+        for _, tag in ["en-US", "en-GB", "en"] {
+            hs := 0, lg := 0, e2 := 0
+            DllCall("combase\WindowsCreateString", "WStr", tag, "UInt", StrLen(tag), "Ptr*", hs)
+            DllCall(NumGet(NumGet(fac + 0) + 6 * A_PtrSize), "Ptr", fac, "Ptr", hs, "Ptr*", lg)      ; CreateLanguage
+            DllCall("combase\WindowsDeleteString", "Ptr", hs)
+            if (!lg)
+                continue
+            DllCall(NumGet(NumGet(statics + 0) + 9 * A_PtrSize), "Ptr", statics, "Ptr", lg, "Ptr*", e2)      ; TryCreateFromLanguage
+            ObjRelease(lg)
+            if (e2) {
+                if (engine)
+                    ObjRelease(engine)
+                engine := e2, OcrLang := tag
+                break
+            }
+        }
+        ObjRelease(fac)
+    }
+    return engine
+}
+
+; Cyrillic letters that look exactly like Latin ones -> Latin
+LatinText(t) {
+    static M := ""
+    if (!RegExMatch(t, "[\x{400}-\x{4FF}]"))
+        return t
+    if (!IsObject(M)) {
+        M := {}
+        for _, z in [[0x410, "A"], [0x412, "B"], [0x415, "E"], [0x41A, "K"], [0x41C, "M"], [0x41D, "H"], [0x41E, "O"], [0x420, "P"], [0x421, "C"], [0x422, "T"], [0x423, "Y"], [0x425, "X"], [0x405, "S"], [0x406, "I"], [0x408, "J"], [0x430, "a"], [0x435, "e"], [0x43E, "o"], [0x440, "p"], [0x441, "c"], [0x443, "y"], [0x445, "x"], [0x455, "s"], [0x456, "i"], [0x458, "j"]]
+            M[z[1]] := z[2]
+    }
+    o := ""
+    Loop, Parse, t
+        o .= M.HasKey(Asc(A_LoopField)) ? M[Asc(A_LoopField)] : A_LoopField
+    return o
+}
+
+; the last word of a name with spaces (the [1/xxx] comes right after it)
+NameTail(w, mine) {
+    for _, one in StrSplit(mine, [",", ";"]) {
+        p := StrSplit(Trim(one), " ")
+        if (p.Length() > 1 && StrLen(p[p.Length()]) > 2 && NameMatch(w, p[p.Length()]))
+            return true
+    }
+    return false
+}
+
+SameFind(a, b) {
+    return a != "" && b != "" && Lev(BlockKey(a), BlockKey(b)) <= 2
+}
+
+; ---------- the chat as a second chance ----------
+; Every find is also written in the chat: "Inverted Gaia (1/3,500,000,000)" and below it "JUST SPAWNED FOR @NAME". When
+; the big message was missed (cutscenes off, another window in front, ...) the find is taken from there. What is in the
+; chat at the start does not count, and a line has to be there on two looks.
+ChatScan() {
+    global R, PlayerName, ChatNext, ChatSeen, ChatBase, LastRareKey, LastRareTick, ocrBusy
+    ChatNext := A_TickCount + 6000
+    if (ocrBusy)
+        return
+    OcrRegion(0, 45 * Max(R, 0.7), Max(520 * R, 440), Max(420 * R, 330), 1.6, false, words)
+    for _, q in ChatFinds(PresLine("", words, "`n")) {
+        k := BlockKey(q.block) q.rarity, old := ""
+        for z in ChatSeen
+            if (Lev(z, k) <= 2)
+                old := z
+        if (old = "") {
+            ChatSeen[k] := ChatBase ? 1 : 2            ; 1 = seen once, 2 = dealt with
+            if (ChatBase)
+                ChatNext := A_TickCount + 2500
+            continue
+        }
+        if (ChatSeen[old] != 1)
+            continue
+        ChatSeen[old] := 2
+        if (SameFind(q.block, LastRareKey) && A_TickCount - LastRareTick < 240000)
+            continue                                   ; noticed already
+        DebugLog("rare find taken from the chat: " q.block " (" q.rarity ")")
+        LastRareKey := q.block, LastRareTick := A_TickCount
+        OnRare(q.block, q.rarity, A_TickCount - 5000)
+    }
+    ChatBase := true
+}
+
+; a misread name, but the rarity belongs to exactly one block with a somewhat similar name
+BlockByRarity(nm, n) {
+    mut := "", mult := 1, s := BlockKey(nm)
+    if (Lev(SubStr(s, 1, 9), "CHROMATIC") <= 2)
+        mut := "Chromatic ", mult := 25, s := SubStr(s, 10)
+    else if (Lev(SubStr(s, 1, 8), "INVERTED") <= 2)
+        mut := "Inverted ", mult := 10, s := SubStr(s, 9)
+    hit := "", k := 0
+    for _, b in BlockTable()
+        if (b.n * mult = n)
+            hit := b, k++
+    if (k != 1 || Lev(s, hit.key) > StrLen(hit.key) * 0.7)
+        return ""
+    return {name: mut hit.name, rarity: "1/" Commas(n), exact: false}
+}
+
+; the finds in the chat text that are yours
+ChatFinds(t) {
+    global PlayerName
+    out := [], prev := ""
+    Loop, Parse, t, `n
+    {
+        ln := Trim(A_LoopField)
+        if (ln = "")
+            continue
+        if (RegExMatch(FixSpawned(ln), "i)^(.*?)\W*(?:\S{0,3}[UV]\s?[S5]\s?T\W+)?SPAWN\w*\W+F[O0]R\W*(\S.*)$", m)) {
+            who := RegExReplace(m2, "^[^A-Za-z0-9_]+"), top := (StrLen(m1) > 6 && InStr(m1, "/")) ? m1 : prev
+            if (NameMatch(who, PlayerName) && RegExMatch(top, "^\W*(.*?)\s*[\(\[\{]\s*[1Il|]\s*[/lI|1]?\s*([\dOolI][\dOolI,.]{4,})", z)) {
+                nm := Trim(RegExReplace(z1, "[^A-Za-z0-9 .'!-]"))
+                nm := RegExReplace(nm, "^\S{1,2}\s+(?=\S{4,})")        ; what is left of the little picture in front
+                lk := BlockLookup(nm)
+                if (!IsObject(lk))
+                    lk := BlockByRarity(nm, RegExReplace(RegExReplace(RegExReplace(z2, "[Oo]", "0"), "[lI]", "1"), "\D"))
+                if (nm != "" && !InStr(top, ":"))
+                    out.Push({block: IsObject(lk) ? lk.name : nm, rarity: IsObject(lk) ? lk.rarity : "1/" Commas(RegExReplace(RegExReplace(RegExReplace(z2, "[Oo]", "0"), "[lI]", "1"), "\D"))})
+            }
+        }
+        prev := ln
+    }
+    return out
 }

@@ -20,9 +20,11 @@
 - **Discord alerts** for biome changes, rare blocks and rare crates, sent to your own webhook. You pick which ones ping you.
 - **Crate shop trips** at every restock (XX:X0). It walks to the shop, checks all six crates, buys the types you picked with gems and claims your workers.
 - **Santa's presents**: walks to Santa's pile and opens the free present whenever it is ready, then sends a picture of the reward to Discord with its number, rarity and name. It never spends Robux.
+- **Milestones**: jumps or walks studs while collecting, places and picks up blocks, and dies in Hell for the long milestone quests. Each has its own switch in the Milestones tab.
+- **Milestone progress page**: every hour a picture on Discord with a progress bar for each milestone BMR works on, what you gained and about how long it will take.
 - **Rejoins** your server if Roblox closes or disconnects.
 - **Clips rare finds** with Medal or OBS and puts the video in the Discord message.
-- **Stats** for runtime, cycles, rare blocks, crates bought and biomes found.
+- **Stats** for runtime, cycles, rare blocks, crates bought and biomes found, with a list of the rare blocks you found in each biome.
 
 You can switch collecting, crate trips, Santa's presents and rejoining on or off separately.
 
