@@ -9,8 +9,8 @@ CoordMode, Pixel, Screen
 ; so two copies never answer the same hotkeys or send the same webhook message twice
 CloseOtherCopies()
 
-; BMR  -  Version 2.3.3
-global BmrVer := "2.3.3"             ; shown under every Discord message and in BMR.log
+; BMR  -  Version 2.4.0
+global BmrVer := "2.4.0"             ; shown under every Discord message and in BMR.log
 
 ; ------------------------------ NOTES ------------------------------
 ; Built for Windows Scaling 100% and Roblox Fullscreen (screen detection supports 1920x1080 and 2560x1440)
@@ -50,6 +50,11 @@ global HudInfo := ""             ; what the last look at the bottom-right icons 
 global Held := {}               ; keys the macro is holding down right now
 global CamTurn := 355           ; right-drag pixels for the 180 degree camera turn (depends on Roblox camera sensitivity)
 global PlaySpeed := 1          ; how fast the click pattern is played (1 = as recorded)
+global BugFiles := []           ; pictures and videos picked for a bug report (bug.ahk)
+global BugJob := ""
+global BugLast := 0
+global UpdReq := ""
+global UpdT := 0
 global TurnFix := 0             ; what the camera check adds to CamTurn (AimCheck)
 global CamTilt := 250           ; right-drag pixels to tilt the camera down (Roblox stops at about 80 degrees)
 global PatternFile := A_ScriptDir "\ClickPattern.rec"   ; TinyTask recording that is played while collecting
@@ -291,6 +296,7 @@ OnExit, DoExit
 SetTimer, UpdateClock, 500
 SetTimer, CrateCheck, 1000
 SetTimer, RareSelfLabel, -1500
+SetTimer, UpdCheck, -2500
 return
 
 ; ------------------------------ LABELS ------------------------------
@@ -1350,6 +1356,8 @@ UI_Test() {
 UI_Open(what) {
     if (what = "yt")
         Run, https://www.youtube.com/@ComedicChicken
+    if (what = "github")
+        Run, https://github.com/MelonKing65/BMR
 }
 
 UI_Copy(text) {
@@ -1456,7 +1464,7 @@ BuildState() {
     bp := ""
     for _, k in BiomeKeys
         bp .= (bp = "" ? "" : ",") """" k """:" (BiomePing[k] ? 1 : 0)
-    return "{""opts"":{" o "},""bping"":{" bp "},""url"":""" JsonEsc(WebhookUrl) """,""mid"":""" JsonEsc(RegExReplace(MentionId, "\D")) """,""player"":""" JsonEsc(PlayerName) """,""dmin"":""" (DetectMin ? Commas(DetectMin) : "") """,""speed"":""" PlaySpeed """,""camturn"":" CamTurn ",""camtilt"":" CamTilt ",""mtype"":""" MentionType """,""tour"":" TourAt ",""fx"":" FxLevel ",""showcap"":" ShowCap ",""collect"":" CollectMin ",""screen"":{""mode"":""" ScreenSel() """,""w"":" CustomW ",""h"":" CustomH ",""real"":""" A_ScreenWidth "x" A_ScreenHeight """},""detect"":""" JsonEsc(DetectText()) """,""watch"":" WatchJson() ",""mile"":" MileJson() ",""prog"":" MpOn ",""clip"":" ClipJson() ",""rejoin"":" RejoinJson() ",""shop"":" ShopJson() ",""stats"":" StatsJson() "}"
+    return "{""ver"":""" BmrVer """,""opts"":{" o "},""bping"":{" bp "},""url"":""" JsonEsc(WebhookUrl) """,""mid"":""" JsonEsc(RegExReplace(MentionId, "\D")) """,""player"":""" JsonEsc(PlayerName) """,""dmin"":""" (DetectMin ? Commas(DetectMin) : "") """,""speed"":""" PlaySpeed """,""camturn"":" CamTurn ",""camtilt"":" CamTilt ",""mtype"":""" MentionType """,""tour"":" TourAt ",""fx"":" FxLevel ",""showcap"":" ShowCap ",""collect"":" CollectMin ",""screen"":{""mode"":""" ScreenSel() """,""w"":" CustomW ",""h"":" CustomH ",""real"":""" A_ScreenWidth "x" A_ScreenHeight """},""detect"":""" JsonEsc(DetectText()) """,""watch"":" WatchJson() ",""mile"":" MileJson() ",""prog"":" MpOn ",""clip"":" ClipJson() ",""rejoin"":" RejoinJson() ",""shop"":" ShopJson() ",""stats"":" StatsJson() "}"
 }
 
 ScreenSel() {
@@ -3502,6 +3510,42 @@ part =
 .fr i{position:absolute;left:290px;font-style:normal;color:#ffd257;}
 .fr u{position:absolute;right:14px;text-decoration:none;color:#a3abd6;}
 .small.good{color:#4ff0a8;}
+.bugb{color:#c9d0ff;cursor:pointer;transition:background .15s,color .15s;}
+.bugb:hover{background:#5865f2;color:#fff;}
+.mdl{display:none;position:absolute;left:0;top:0;width:880px;height:572px;background:rgba(5,6,16,.78);z-index:12;}
+.mdl.on{display:block;}
+.mbox{position:absolute;left:160px;width:560px;background:#171c40;border:2px solid #3b4590;border-radius:5px;padding:20px 24px;}
+#bugbox{top:20px;}
+#updbox{top:120px;left:230px;width:420px;text-align:center;padding:24px;}
+.mh{font-size:22px;line-height:28px;font-weight:700;margin-bottom:12px;}
+.mx{position:absolute;right:14px;top:14px;padding:8px;height:30px;color:#a3abd6;cursor:pointer;z-index:2;}
+.mx:hover{color:#fff;}
+.dd{position:relative;height:40px;line-height:36px;border:2px solid #2f3772;border-radius:3px;background:#0a0c1c;padding:0 11px;color:#8790c2;cursor:pointer;margin-bottom:14px;}
+.dd:hover{border-color:#4d59b0;}
+.dd.set{color:#fff;}
+.dd svg{position:absolute;right:13px;top:15px;color:#a3abd6;}
+#buglist{display:none;position:absolute;left:24px;top:127px;width:508px;background:#0a0c1c;border:2px solid #5a66c4;border-radius:3px;z-index:3;}
+#buglist div{height:34px;line-height:34px;padding:0 11px;cursor:pointer;}
+#buglist div:hover{background:#2a3166;}
+textarea.inp{height:118px;padding:9px 11px;line-height:19px;resize:none;overflow-y:auto;margin-bottom:14px;}
+#bugadd{flex:none;width:190px;}
+#bugadd.off,.tb.off{opacity:.45;cursor:default;}
+#bugfl{max-height:84px;overflow-y:auto;margin-top:8px;}
+.bf{position:relative;height:25px;line-height:25px;margin-bottom:3px;background:#0f1330;font-size:13px;}
+.bf b{position:absolute;left:10px;width:360px;font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.bf i{position:absolute;right:38px;font-style:normal;color:#a3abd6;}
+.bf u{position:absolute;right:0;width:28px;text-align:center;text-decoration:none;color:#ff8494;font-weight:700;cursor:pointer;}
+.dimt{color:#8790c2;font-size:12.5px;}
+.mfoot{display:flex;align-items:center;margin-top:8px;}
+#bugmsg{flex:1 1 auto;width:100px;font-size:13px;line-height:17px;color:#ffc04d;padding-right:12px;}
+#bugmsg.bad{color:#ff8494;}
+#bugok{display:none;text-align:center;padding:26px 0 14px;}
+.mt2{font-size:15px;line-height:21px;color:#c9d0ff;margin-bottom:16px;}
+#bugok .tlogo,#updbox .tlogo{display:block;float:none;width:84px;height:84px;margin:0 auto 14px;}
+#bugok .tb,.mbtn .tb{display:inline-block;}
+.mbtn{margin-top:20px;}
+.lk2{color:#9aa6ff;font-size:15px;font-weight:600;text-decoration:underline;cursor:pointer;}
+.lk2:hover{color:#fff;}
 </style></head>
 <body scroll="no" class="fx1 st-stopped idle">
 <div id="panel">
@@ -3510,10 +3554,14 @@ part =
 <div class="logo" id="logo"><div class="halo"></div><img class="vx" data-img="vortex" alt=""><img class="cb" data-img="cube" alt=""></div>
 <div class="name">BMR</div>
 <div class="ptitle" id="ptitle">Home</div>
-<div class="hr"><span class="chip s-stopped" id="hst"><i class="dot"></i><span id="hstt">Stopped</span></span><span class="wb q" title="Tutorial" id="bTour" data-click="1" onclick="tourStart(0)">?</span><span class="wb" data-click="1" onclick="winMin()"><svg width="14" height="14" focusable="false"><path d="M1 11h12" stroke="currentColor" stroke-width="2"/></svg></span><span class="wb x" data-click="1" onclick="winClose()"><svg width="14" height="14" focusable="false"><path d="M2 2l10 10M12 2L2 12" stroke="currentColor" stroke-width="2"/></svg></span></div>
+<div class="hr"><span class="chip bugb" id="bBug" data-click="1" onclick="bugOpen()">Report a bug</span><span class="chip s-stopped" id="hst"><i class="dot"></i><span id="hstt">Stopped</span></span><span class="wb q" title="Tutorial" id="bTour" data-click="1" onclick="tourStart(0)">?</span><span class="wb" data-click="1" onclick="winMin()"><svg width="14" height="14" focusable="false"><path d="M1 11h12" stroke="currentColor" stroke-width="2"/></svg></span><span class="wb x" data-click="1" onclick="winClose()"><svg width="14" height="14" focusable="false"><path d="M2 2l10 10M12 2L2 12" stroke="currentColor" stroke-width="2"/></svg></span></div>
 <div class="nav">
 <div class="tab" id="t1" data-click="1" onclick="tab(1)"><svg width="20" height="20" viewBox="0 0 20 20" focusable="false" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 1.5L18 6v8l-8 4.5L2 14V6z"/><path d="M2 6l8 4.5L18 6M10 10.5v8"/></svg>Home</div>
 <div class="tab" id="t2" data-click="1" onclick="tab(2)"><svg width="20" height="20" viewBox="0 0 20 20" focusable="false" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 14V9a6 6 0 0 1 12 0v5l1.5 1.5h-15z"/><path d="M8 18.5h4"/></svg>Alerts</div>
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
 <div class="tab" id="t3" data-click="1" onclick="tab(3)"><svg width="20" height="20" viewBox="0 0 20 20" focusable="false" fill="none" stroke="currentColor" stroke-width="2"><path d="M2.500 4h15v13h-15z"/><path d="M2.500 8h15M2.500 13h15M7 8v5M13 8v5"/></svg>Crates</div>
 <div class="tab" id="t11" data-click="1" onclick="tab(11)"><svg width="20" height="20" viewBox="0 0 20 20" focusable="false" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 18.500V2M5 3h10.500l-3 4 3 4H5"/></svg>Milestones</div>
 <div class="tab" id="t4" data-click="1" onclick="tab(4)"><svg width="20" height="20" viewBox="0 0 20 20" focusable="false" fill="none" stroke="currentColor" stroke-width="2"><path d="M16.500 7.500A7 7 0 1 0 17 11"/><path d="M17 3v5h-5"/></svg>Rejoin</div>
@@ -3530,10 +3578,6 @@ part =
 <img class="art" id="cbi" data-img="cube" alt="">
 <div class="tx"><div class="tl" style="margin:0 0 2px">Current biome</div><div class="cbn wait" id="cb">Waiting for a change</div><div class="cbt" id="cbt"></div></div>
 </div>
-)
-    h .= part "`n"
-part =
-(LTrim Join`n %
 <div class="pn tile" style="left:422px;top:0px;width:115px"><div class="num " id="cy">0</div><div class="tl">Cycles</div></div>
 <div class="pn tile" style="left:549px;top:0px;width:115px"><div class="num " id="sb">0</div><div class="tl">Biome changes</div></div>
 <div class="pn tile" style="left:422px;top:114px;width:115px"><div class="num " id="sr">0</div><div class="tl">Rare finds</div></div>
@@ -3600,6 +3644,10 @@ part =
 <div class="pn ms" style="left:0px;top:263px;width:664px;height:62px">
 <div class="mtag">Die 6,666,666 times</div>
 <div class="mt">Die in Hell</div>
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
 <div class="small md">In the Hell biome, walks to the bridge and holds A until the biome ends.</div>
 <div class="sw" id="swm_hell" data-click="1" onclick="mileFlip(&quot;hell&quot;)"><span class="kn"></span></div>
 </div>
@@ -3635,10 +3683,6 @@ part =
 </div>
 <div class="pn " style="left:0px;top:124px;width:326px;height:272px">
 <div class="h">Clip hotkey</div>
-)
-    h .= part "`n"
-part =
-(LTrim Join`n %
 <div class="line"><input class="inp" id="clkey" type="text" placeholder="F8" style="width:150px" onchange="clipKey()" onblur="clipKey()"><div class="seg" id="bClKey" data-click="1" onclick="clipAct('ClipKey','Press your clip hotkey now')" style="margin-left:8px">Press it</div></div>
 <div class="h" style="margin-top:16px">Clips folder</div>
 <div class="line"><input class="inp" id="cldir" type="text" placeholder="Not found" style="width:200px" onchange="clipDir()" onblur="clipDir()"><div class="seg" id="bClDir" data-click="1" onclick="clipAct('ClipBrowse','')" style="margin-left:8px">Browse</div></div>
@@ -3694,6 +3738,10 @@ part =
 </div>
 <div class="pn " style="left:0px;top:276px;width:326px;height:120px">
 <div class="h">Sample messages</div>
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
 <div class="line"><div class="seg first" id="bTestR" data-click="1" onclick="testRare()">Rare find</div><div class="seg" id="bTestC" data-click="1" onclick="testCrate()">Rare crate</div><div class="seg" id="bTestW" data-click="1" onclick="testWorker()">Worker</div></div>
 <div class="res" id="res"></div>
 </div>
@@ -3713,10 +3761,6 @@ part =
 <div class="bstat" id="bs_arctic" data-click="1" onclick="findsOpen(&quot;arctic&quot;)" style="left:0px"><img data-img="arctic" alt=""><div class="n" data-k="kArctic" data-t="Arctic"></div><div class="c cnt" id="bc_arctic">0</div><div class="rf"><b class="cnt" id="br_arctic">0</b> rare</div><div class="bar"><b id="bb_arctic" style="background:#7dd3fc"></b></div></div>
 <div class="bstat" id="bs_overworld" data-click="1" onclick="findsOpen(&quot;overworld&quot;)" style="left:96px"><img data-img="overworld" alt=""><div class="n" data-k="kOverworld" data-t="Overworld"></div><div class="c cnt" id="bc_overworld">0</div><div class="rf"><b class="cnt" id="br_overworld">0</b> rare</div><div class="bar"><b id="bb_overworld" style="background:#4ccf43"></b></div></div>
 <div class="bstat" id="bs_void" data-click="1" onclick="findsOpen(&quot;void&quot;)" style="left:192px"><img data-img="void" alt=""><div class="n" data-k="kVoid" data-t="Void"></div><div class="c cnt" id="bc_void">0</div><div class="rf"><b class="cnt" id="br_void">0</b> rare</div><div class="bar"><b id="bb_void" style="background:#a678ff"></b></div></div>
-)
-    h .= part "`n"
-part =
-(LTrim Join`n %
 <div class="bstat" id="bs_hell" data-click="1" onclick="findsOpen(&quot;hell&quot;)" style="left:288px"><img data-img="hell" alt=""><div class="n" data-k="kHell" data-t="Hell"></div><div class="c cnt" id="bc_hell">0</div><div class="rf"><b class="cnt" id="br_hell">0</b> rare</div><div class="bar"><b id="bb_hell" style="background:#ff7a1a"></b></div></div>
 <div class="bstat" id="bs_heaven" data-click="1" onclick="findsOpen(&quot;heaven&quot;)" style="left:384px"><img data-img="heaven" alt=""><div class="n" data-k="kHeaven" data-t="Heaven"></div><div class="c cnt" id="bc_heaven">0</div><div class="rf"><b class="cnt" id="br_heaven">0</b> rare</div><div class="bar"><b id="bb_heaven" style="background:#fff7a8"></b></div></div>
 <div class="bstat" id="bs_glitch" data-click="1" onclick="findsOpen(&quot;glitch&quot;)" style="left:480px"><img data-img="glitch" alt=""><div class="n" data-k="kGlitch" data-t="Glitch"></div><div class="c cnt" id="bc_glitch">0</div><div class="rf"><b class="cnt" id="br_glitch">0</b> rare</div><div class="bar"><b id="bb_glitch" style="background:#8fe9ff"></b></div></div>
@@ -3750,7 +3794,11 @@ part =
 </div>
 </div>
 <div class="page" id="p10">
-<div class="pn" style="left:0;top:0;width:664px;height:228px;overflow:hidden"><img data-img="vortex" alt="" style="position:absolute;left:22px;top:16px;width:196px;height:196px"><img data-img="cube" alt="" style="position:absolute;left:53px;top:47px;width:134px;height:134px"><div style="position:absolute;left:252px;top:66px"><div style="font-size:44px;line-height:48px;font-weight:700">BMR</div><div style="font-size:16px;color:#c9d0ff;margin-top:6px">Block Mayhem macro, version 2.0</div></div></div>
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
+<div class="pn" style="left:0;top:0;width:664px;height:228px;overflow:hidden"><img data-img="vortex" alt="" style="position:absolute;left:22px;top:16px;width:196px;height:196px"><img data-img="cube" alt="" style="position:absolute;left:53px;top:47px;width:134px;height:134px"><div style="position:absolute;left:252px;top:66px"><div style="font-size:44px;line-height:48px;font-weight:700">BMR</div><div style="font-size:16px;color:#c9d0ff;margin-top:6px">Block Mayhem macro, version <span id="cver"></span></div></div></div>
 <div class="pn card" style="left:0px;top:240px"><div class="cn" data-k="kMelon" data-t="Melon" data-d="3"></div><div class="role">Owner</div><span class="copy" data-click="1" onclick="copyText('melonking665',this)">Copy Discord name</span></div>
 <div class="pn card" style="left:226px;top:240px"><div class="cn" data-k="kChicken" data-t="Comedic Chicken" data-d="3"></div><div class="role">Contributor</div></div>
 <div class="pn card" style="left:452px;top:240px"><div class="cn" data-k="kClaude" data-t="Claude" data-d="3"></div><div class="role">AI assistant</div></div>
@@ -3763,11 +3811,18 @@ part =
 </div>
 <div class="toast" id="toast"></div>
 <svg class="edge" width="880" height="572" focusable="false"><polygon class="ln" stroke="#2f3772" points="2,34 34,2 316,2 338,24 852,24 878,50 878,538 846,570 26,570 2,546"/><path class="ln a" d="M2 120V34L34 2H316L338 24H470M878 450V538L846 570H730"/></svg>
+<div class="mdl" id="bug"><div class="mbox" id="bugbox"><div class="mx" data-click="1" onclick="bugClose()"><svg width="14" height="14" focusable="false"><path d="M2 2l10 10M12 2L2 12" stroke="currentColor" stroke-width="2"/></svg></div>
+<div id="bugform"><div class="mh">Report a bug</div>
+<div class="fl">What is it about?</div><div class="dd" id="bugdd" data-click="1" onclick="bugDrop()"><span id="bugth">Pick one</span><svg width="12" height="8" focusable="false"><path d="M1 1l5 5 5-5" fill="none" stroke="currentColor" stroke-width="2"/></svg></div><div id="buglist"></div>
+<div class="fl">What went wrong?</div><textarea class="inp" id="bugtxt" maxlength="2000" placeholder="What did BMR do, and what should it have done?"></textarea>
+<div class="line"><div class="seg first" id="bugadd" data-click="1" onclick="bugPick()">Add pictures or videos</div><span class="small" style="margin:0 0 0 14px">Optional, up to 5 files</span></div><div id="bugfl"></div>
+<div class="row" style="height:42px"><span>Include BMR's log files <span class="dimt">(webhook and server link are never sent)</span></span><div class="sw on" id="swlog" data-click="1" onclick="bugLog()"><span class="kn"></span></div></div>
+<div class="mfoot"><span id="bugmsg"></span><div class="tb" data-click="1" onclick="bugClose()">Cancel</div><div class="tb pr" id="bugsend" data-click="1" onclick="bugSend()">Send report</div></div></div>
+<div id="bugok"><img class="tlogo" data-img="cube" alt=""><div class="mh">Thanks for your help!</div><div class="mt2" id="bugokt"></div><div class="tb pr" data-click="1" onclick="bugClose()">Close</div></div>
+</div></div>
+<div class="mdl" id="upd"><div class="mbox" id="updbox"><img class="tlogo" data-img="cube" alt=""><div class="mh">New update available</div><div class="mt2" id="updt"></div><div class="lk2" data-click="1" onclick="updGo()">github.com/MelonKing65/BMR</div><div class="small">Replace BMR.ahk and keep your BMR.ini to keep your settings.</div>
+<div class="mbtn"><div class="tb" data-click="1" onclick="updClose()">Later</div><div class="tb pr" data-click="1" onclick="updGo()">Open GitHub</div></div></div></div>
 <div id="tour"><div class="tdim" id="td1"></div><div class="tdim" id="td2"></div><div class="tdim" id="td3"></div><div class="tdim" id="td4"></div><div id="tblock"></div><div id="tring"></div>
-)
-    h .= part "`n"
-part =
-(LTrim Join`n %
 <div id="tcard"><div id="tlive">You can use the lit up part now</div><div id="tchap"></div><div id="tbody"></div><div class="tprog"><div id="tbar"></div></div><div class="tfoot"><span class="lk" id="tclose" data-click="1" onclick="tourEnd()">Close</span><span class="lk" id="tskipt" data-click="1" onclick="tourSkipTab()">Skip this tab</span><span class="sp1"></span><div class="tb" id="tback" data-click="1" onclick="tourBack()">Back</div><div class="tb pr" id="tnext" data-click="1" onclick="tourNext()">Next</div></div></div></div>
 </div>
 <script>
@@ -3795,6 +3850,10 @@ function now() { return new Date().getTime(); }
 function rnd(a, b) { return a + Math.random() * (b - a); }
 var GSTOPS = {kArctic:['#c1effe','#55d3fa'], kOverworld:['#7de676','#35b52c'], kVoid:['#a678e0','#8f3dff'], kHell:['#d63a1e','#ff7a1a'], kHeaven:['#fff941','#fffedb'], kGlitch:['#ffd4fc','#a0ddfa','#c2e1fc'], kGolden:['#ffe680','#d4a017','#fff6c2'], kMelon:['#b8f5a0','#ff8fa3','#5ed36b'], kChicken:['#ffffff','#ffd27a','#ff9f45'], kClaude:['#d97757','#f2c4a8']};
 function mix(a, b, f) {
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
   var x = parseInt(a.substr(1), 16), y = parseInt(b.substr(1), 16), o = '#', sh = [16, 8, 0];
   for (var i = 0; i < 3; i++) { var c = Math.round(((x >> sh[i]) & 255) * (1 - f) + ((y >> sh[i]) & 255) * f); o += (c < 16 ? '0' : '') + c.toString(16); }
   return o;
@@ -3898,10 +3957,6 @@ function fxTick() {
   FX.last = t;
   fxDraw();
 }
-)
-    h .= part "`n"
-part =
-(LTrim Join`n %
 function fxDraw() {
   fxSize();
   var c = FX.cx, w = FX.w, h = FX.h, ps = (FX.lvl == 2 && FX.hot) ? FX.ps : [], i, p, dx, dy, d2, d, f, a;
@@ -3966,6 +4021,10 @@ function plusOne(el) {
 function countUp() {
   var els = document.querySelectorAll('.cnt'), i;
   if (FX.lvl == 0) { return; }
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
   var start = now(), dur = 600;
   for (i = 0; i < els.length; i++) { txt(els[i], 0); }
   function step() {
@@ -4057,10 +4116,6 @@ function buildRows(id, master, list) {
   }
   $(id).innerHTML = h;
 }
-)
-    h .= part "`n"
-part =
-(LTrim Join`n %
 function buildChips() {
   var h = '';
   for (var i = 0; i < BKEYS.length; i++) {
@@ -4120,6 +4175,10 @@ function progFlip() { S.prog = S.prog ? 0 : 1; cls($('swm_prog'), 'on', S.prog);
 function progNow() {
   var r = '';
   saveHook();
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
   try { r = A().ProgNow(); } catch (e) {}
   toast(r ? r : 'Reading your milestones: switch to Roblox now', !!r);
 }
@@ -4233,10 +4292,6 @@ function fmtDur(s) {
   function p(n) { return n < 10 ? '0' + n : '' + n; }
   return h ? h + 'h ' + p(m) + 'm ' + p(x) + 's' : (m ? m + 'm ' + p(x) + 's' : x + 's');
 }
-)
-    h .= part "`n"
-part =
-(LTrim Join`n %
 function tickBiome() { if (CB.since) { txt($('cbt'), 'for ' + fmtDur(Math.max(0, Math.floor(now() / 1000 - CB.since)))); } }
 function setBiome(k, name, since) {
   var el = $('cb');
@@ -4294,6 +4349,10 @@ function testCam() {
   setCam();
   var r = '';
   try { r = A().TestCam(); } catch (e) {}
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
   toast(r ? r : 'Camera test: switch to Roblox now');
 }
 var dminTimer = null;
@@ -4387,10 +4446,6 @@ function shopTest() {
   toast(r ? r : 'Shop test: switch to Roblox now', !!r);
 }
 function crateWatch() { saveHook(); try { A().CrateWatch(); } catch (e) {} }
-)
-    h .= part "`n"
-part =
-(LTrim Join`n %
 function rareWatch() { saveHook(); try { A().SetPlayer($('pname').value); A().RareWatch(); } catch (e) {} }
 function testCrate() { sending('Sending...'); saveHook(); try { A().TestCrate(); } catch (e) {} }
 function testWorker() { sending('Sending...'); saveHook(); try { A().TestWorker(); } catch (e) {} }
@@ -4443,6 +4498,10 @@ document.onmousemove = function (e) {
   setHot(true);
   if (FX.lvl < 2) { return; }
   var t = now(); if (t - lastMove < 50) { return; } lastMove = t;
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
   var pr = $('panel').getBoundingClientRect();
   FX.mx = e.clientX - pr.left; FX.my = e.clientY - pr.top;
 };
@@ -4455,13 +4514,13 @@ document.oncontextmenu = function () { return false; };
 document.onselectstart = function (e) {
   e = e || window.event;
   var t = e.target || e.srcElement;
-  return !!(t && t.tagName && String(t.tagName).toLowerCase() == 'input');
+  return !!(t && t.tagName && /^(input|textarea)$/i.test(t.tagName));
 };
 document.ondragstart = function () { return false; };
 function boot(json) {
   var d = JSON.parse(json);
   FX.cv = $('cv'); FX.cx = FX.cv.getContext('2d');
-  S.opts = d.opts;
+  S.opts = d.opts; txt($('cver'), d.ver || '');
   S.bping = d.bping;
   buildRows('pingRows', 'pings_master', PINGS);
   buildRows('msgRows', 'msgs_master', MSGS);
@@ -4499,10 +4558,6 @@ var TOUR = [
  {t: 1, r: [0, 228, 410, 168], P: 1, h: 'Activity', b: '<p>A short list of what just happened, such as a new biome or a rare find. Problems show up in red.</p>'},
  {t: 1, r: [422, 228, 242, 168], P: 1, live: 1, h: 'What BMR should do', b: tl(['Collect blocks', 'Collects the blocks for you. Turn it off and BMR only watches for biomes and rare finds, even with another window over Roblox.']) + tl(['Crate shop trips', 'Goes to the crate shop at every restock. You pick the crates in the Crates tab.']) + tl(['Santa\'s presents', 'Fetches the free present whenever it is ready and shows the reward on Discord.']) + tl(['Stay connected', 'Only used while collecting is off. Stops Roblox from kicking you for doing nothing.'])},
  {t: 1, r: [20, 494, 832, 72], h: 'Start, Pause and Stop', b: '<p>Open Roblox first, then press Start. These keys also work while you are in the game:</p>' + '<p><span class="k">F1</span> &nbsp;Start<br><span class="k">F2</span> &nbsp;Pause or resume<br><span class="k">F3</span> &nbsp;Stop</p>' + '<p>Don\'t use your mouse or keyboard while BMR is collecting.</p>'},
-)
-    h .= part "`n"
-part =
-(LTrim Join`n %
  {t: 2, r: [0, 0, 326, 222], P: 1, live: 1, h: 'Pings', b: '<p>A ping is a Discord message that mentions you, so your phone or PC makes a sound.</p><p>The top switch turns all pings on or off. The ones below choose what pings you: rare blocks, biomes, crate shop restocks and rare crates.</p>', n: 'Everything here starts switched off. Turn on what you want to hear about.'},
  {t: 2, r: [338, 0, 326, 222], P: 1, live: 1, h: 'Messages', b: '<p>Messages are quiet: they show up in your Discord channel without mentioning you.</p><p>The top switch turns them all on or off. Below it you choose what gets a message: biomes and rare blocks.</p><p>Rare block messages start switched on for new users. BMR always sends a message when it starts, pauses and stops.</p>'},
  {t: 2, r: [0, 234, 664, 162], P: 1, live: 1, h: 'Biomes that ping you', w: 520, b: '<p>Click a biome to turn its ping on or off. This only works when Pings and "Notify when a biome spawns" are both on.</p><p><b>Reset biome tracking</b> makes BMR forget the current biome and look again. Use it if the wrong biome is shown.</p>'},
@@ -4512,6 +4567,10 @@ part =
  {t: 11, r: [0, 152, 664, 173], P: 1, live: 1, h: 'Milestones: place and die', w: 674, b: tl(['Place blocks', 'Places and picks up your first inventory block. Search for Orrery first.']) + tl(['Die in Hell', 'Keeps falling off the bridge during Hell.'])},
  {t: 11, r: [0, 334, 664, 62], P: 1, live: 1, h: 'Milestones: progress page', w: 560, b: '<p>Every hour BMR opens Quests, reads your milestones and sends a picture to Discord. It shows a progress bar for each one BMR works on, what you gained and about how long it will take.</p><p><b>Test report</b> does it straight away.</p>'},
  {t: 4, r: [0, 0, 664, 64], P: 1, live: 1, h: 'Rejoining', w: 560, b: '<p>If Roblox closes or disconnects during a run, BMR can join your server again by itself and carry on. Turn it on here.</p><p>It also needs a link to your server, which is on the next page.</p>'},
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
  {t: 4, r: [0, 76, 664, 176], P: 1, live: 1, h: 'Server link', w: 674, b: '<p>To get your link: on the Roblox website, open the game\'s page, go to <b>Servers</b>, find your private server and copy its share link. Paste it in the box.</p><p><b>Join now to test</b> leaves your current game and joins with the link.</p>'},
  {t: 4, r: [0, 264, 664, 132], P: 1, live: 1, h: 'Disconnect ping', w: 520, b: '<p>Turn this on to be mentioned in Discord when you get disconnected. The message says why, with a picture.</p><p>BMR won\'t rejoin if you started playing on another device, so it never kicks you out there.</p>'},
  {t: 5, r: [0, 0, 664, 112], P: 1, live: 1, h: 'Clips of rare finds', w: 560, b: '<p>BMR can save a video of every rare find and put it in the Discord message. You need <b>Medal</b> or <b>OBS</b>, two free recording programs. Pick the one you use, or leave this off.</p><p>Clips are 15 seconds long, or 25 seconds for finds of 1 in 1 billion or rarer.</p>'},
@@ -4524,10 +4583,6 @@ part =
  {t: 6, r: [0, 144, 326, 252], P: 1, live: 1, h: 'Who to mention', b: '<p>Pings need your Discord ID, which is a long number:</p>' + tol(['In Discord, click the gear next to your name at the bottom left, open <b>Advanced</b> and turn on <b>Developer Mode</b>.', 'Right-click your own name in your server and click <b>Copy User ID</b>.', 'Paste it in the box.']) + '<p>Pick <b>Role</b> to mention a group with a role ID instead.</p><p>Then press <b>Send test message</b> and look in Discord.</p>'},
  {t: 6, r: [338, 144, 326, 108], P: 1, live: 1, h: 'Your display name', b: '<p>Type your name here so BMR knows which rare finds are yours.</p><p>Your display name is the big name on your Roblox profile. The one under it with the @ is your username. If they are different, type both with a comma in between.</p>', n: 'Make sure your Roblox DISPLAY name is in here, as that is what rare finds announce your blocks with. The line below says if anything is missing.'},
  {t: 6, r: [338, 256, 326, 140], P: 1, live: 1, h: 'Detect Minimum', b: '<p>Only get messages for finds that are at least this rare. Type <b>10m</b> to skip everything more common than 1 in 10,000,000.</p><p>Leave it empty to get every rare find.</p>'},
-)
-    h .= part "`n"
-part =
-(LTrim Join`n %
  {t: 7, r: [0, 0, 326, 128], P: 1, h: 'Test: screen reading', b: '<p>The Tests tab checks that BMR can see your game. Nothing here buys anything.</p>' + tl(['Normal', 'Reads the biome, weather, time, luck and your inventory number.']) + tl(['Tabbed out', 'The same, but with another window over Roblox.'])},
  {t: 7, r: [338, 0, 326, 128], P: 1, h: 'Test: rare blocks', b: '<p>Play a video of a rare find in fullscreen and press this button or <span class="k">F4</span>. BMR watches the screen for 60 seconds and tells you if it saw the find.</p>'},
  {t: 7, r: [0, 138, 326, 128], P: 1, h: 'Test: crates', b: '<p>Checks that BMR notices the message for a rare crate. Show one in the game or as a picture. It watches for 60 seconds.</p>'},
@@ -4537,6 +4592,10 @@ part =
  {t: 8, r: [0, 120, 664, 278], P: 1, h: 'Biomes found', w: 674, b: '<p>How often each biome came, and below it how many blocks of 1 in 1,000,000 or rarer you found there. Click a biome to see them.</p>'},
  {t: 9, r: [0, 0, 326, 240], P: 1, live: 1, h: 'Collection', b: tl(['Speed', '1 is normal speed and 2 is twice as fast. More than 10 can lag on slower PCs.']) + tl(['Camera turn and tilt', 'How far BMR turns the camera before collecting. Only the turn has to be roughly right. BMR straightens the rest, and on trips it always looks fully down.']) + tl(['Test camera', 'Shows where the camera ends up, without collecting.']), n: 'Make sure your mouse sensitivity is set to 1 before running the collection. In Roblox, press Esc and open Settings.'},
  {t: 9, r: [338, 0, 326, 222], P: 1, live: 1, h: 'Screen size', b: '<p>Pick the size of your screen. BMR shows the size it found under the buttons. If yours isn\'t listed, pick <b>Custom</b>, type it in and press <b>Apply</b>.</p><p>BMR can\'t find anything on screen if this is wrong.</p>'},
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
  {t: 9, r: [0, 252, 326, 144], P: 1, live: 1, h: 'Visual effects', b: '<p>How much this window moves and sparkles. Pick <b>Low</b> if your PC is slow. It doesn\'t change how BMR plays.</p>'},
  {t: 9, r: [338, 234, 326, 162], P: 1, live: 1, h: 'Screenshots and display', b: '<p>BMR is normally invisible in screenshots and recordings. Turn this on to show it.</p>', n: 'Set Windows scaling to 100% (Windows Settings, System, Display) and play Roblox in fullscreen.'},
  {t: 10, r: [0, 240, 664, 156], P: 1, live: 1, h: 'Credits', w: 480, b: '<p>The people behind BMR. Found a bug or need help? Copy Melon\'s Discord name here and send a message.</p>'},
@@ -4554,10 +4613,6 @@ function tourShow(i) {
   i = Math.max(0, Math.min(TOUR.length - 1, i)); TR.i = i; s = TOUR[i];
   tab(s.t);
   try { if (document.activeElement && document.activeElement.blur && document.activeElement != document.body) { document.activeElement.blur(); } } catch (e) {}
-)
-    h .= part "`n"
-part =
-(LTrim Join`n %
   if (s.r) { r = s.r; x = r[0] + (s.P ? 196 : 0) - 5; y = r[1] + (s.P ? 86 : 0) - 5; w = r[2] + 10; h = r[3] + 10; } else { x = W / 2; y = H / 2; w = 0; h = 0; }
   put4('td1', 0, 0, W, y); put4('td2', 0, y + h, W, H - y - h); put4('td3', 0, y, x, h); put4('td4', x + w, y, W - x - w, h);
   put4('tring', x, y, w, h); $('tring').style.display = s.r ? '' : 'none';
@@ -4590,20 +4645,77 @@ function tourEnd() {
   try { A().SetTour('done'); } catch (e) {}
   tab(1);
   toast(done ? 'Have fun!' : 'Open the tutorial again with the ? button');
+  if (UP) { updShow(UP[0], UP[1]); }
   if (done) { burst($('logo'), 60, ['255,215,0', '255,255,255', '127,141,255']); }
 }
 function tourNext() { if (TR.i >= TOUR.length - 1) { tourEnd(); } else { tourShow(TR.i + 1); } }
 function tourBack() { if (TR.i > 0) { tourShow(TR.i - 1); } }
+)
+    h .= part "`n"
+part =
+(LTrim Join`n %
 function tourSkipTab() { var t = TOUR[TR.i].t, i = TR.i; while (i < TOUR.length - 1 && TOUR[i].t == t) { i++; } tourShow(i); }
 document.onkeydown = function (e) {
-  if (!TR.on) { return; }
   e = e || window.event;
+  if (!TR.on) { if (e.keyCode == 27) { bugClose(); updClose(); } return; }
   var a = document.activeElement, inp = a && a.tagName && String(a.tagName).toLowerCase() == 'input';
   if (e.keyCode == 9) { return false; }
   if (inp) { return; }
   if (e.keyCode == 39 || e.keyCode == 13) { tourNext(); return false; }
   if (e.keyCode == 37) { tourBack(); return false; }
 };
+var BUGS = ['Pathing', 'Resolution', 'Collection', 'Milestones', 'Crates', 'Biomes', 'Rare Blocks'], BG = {on: false, th: '', log: true, busy: false, n: 0};
+function bugOpen() {
+  var i, h = '';
+  for (i = 0; i < BUGS.length; i++) { h += '<div data-click="1" onclick="bugTheme(' + i + ')">' + BUGS[i] + '</div>'; }
+  $('buglist').innerHTML = h;
+  if (!BG.busy) { bugSay('', 0); }
+  $('bugform').style.display = 'block'; $('bugok').style.display = 'none';
+  BG.on = true; cls($('bug'), 'on', true);
+}
+function bugClose() { BG.on = false; cls($('bug'), 'on', false); $('buglist').style.display = 'none'; }
+function bugDrop() { var l = $('buglist'); if (!BG.busy) { l.style.display = l.style.display == 'block' ? 'none' : 'block'; } }
+function bugTheme(i) { BG.th = BUGS[i]; txt($('bugth'), BG.th); cls($('bugdd'), 'set', true); $('buglist').style.display = 'none'; bugSay('', 0); }
+function bugLog() { if (!BG.busy) { BG.log = !BG.log; cls($('swlog'), 'on', BG.log); } }
+function bugPick() { if (!BG.busy) { $('buglist').style.display = 'none'; try { A().BugPick(); } catch (e) {} } }
+function bugFiles(j) {
+  var L = JSON.parse(j), b = $('bugfl'), i, d;
+  b.innerHTML = ''; BG.n = L.length;
+  for (i = 0; i < L.length; i++) {
+    d = document.createElement('div'); d.className = 'bf';
+    d.innerHTML = '<b></b><i></i><u data-click="1" onclick="bugDropFile(' + (i + 1) + ')">x</u>';
+    txt(d.childNodes[0], L[i][0]); txt(d.childNodes[1], L[i][1]); d.title = L[i][0];
+    b.appendChild(d);
+  }
+}
+function bugDropFile(i) { if (!BG.busy) { try { A().BugDrop(i); } catch (e) {} } }
+function bugSay(t, bad) { txt($('bugmsg'), t); cls($('bugmsg'), 'bad', !!bad && bad != '0'); }
+function bugBusy(on) { BG.busy = on; cls($('bugsend'), 'off', on); cls($('bugadd'), 'off', on); $('bugtxt').readOnly = on; }
+function bugSend() {
+  var r;
+  if (BG.busy) { return; }
+  $('buglist').style.display = 'none';
+  try { r = A().BugSend(BG.th, $('bugtxt').value, BG.log ? 1 : 0); } catch (e) { r = 'Could not send it'; }
+  if (r) { bugSay(r, 1); return; }
+  bugBusy(true); bugSay('Sending...', 0);
+}
+function bugDone(ok, why) {
+  bugBusy(false);
+  if (!ok || ok == '0') { bugSay(why || 'Could not send it', 1); if (!BG.on) { toast('Bug report not sent: ' + why, 1); } return; }
+  bugOpen();
+  $('bugtxt').value = ''; BG.th = ''; txt($('bugth'), 'Pick one'); cls($('bugdd'), 'set', false); bugSay('', 0);
+  txt($('bugokt'), why ? 'Your report was sent, but not every file: ' + why + '.' : 'Your report was sent.');
+  $('bugform').style.display = 'none'; $('bugok').style.display = 'block';
+  burst($('bugok'), 50, ['255,215,0', '255,255,255', '127,141,255']);
+}
+var UP = null;
+function updShow(v, mine) {
+  UP = [v, mine];
+  if (TR.on) { return; }
+  txt($('updt'), 'BMR ' + v + ' is out. You have ' + mine + '.'); cls($('upd'), 'on', true);
+}
+function updClose() { UP = null; cls($('upd'), 'on', false); }
+function updGo() { try { A().Open('github'); } catch (e) {} updClose(); }
 </script>
 </body></html>
 )
@@ -11086,4 +11198,394 @@ ChatFinds(t) {
         prev := ln
     }
     return out
+}
+; ------------------------------ BUG REPORTS ------------------------------
+; "Report a bug" at the top of the window. The report goes to Melon's own Discord channel, not to the user's webhook.
+
+; the channel for bug reports. Written like this only so that programs which search GitHub for webhook addresses do not
+; find it at once. A normal https://discord.com/api/webhooks/... address may be put here too.
+BugHook() {
+    s := "6c4d4b5d7c7b1e641f1b781b7f196c6372674e79447f58191950506c6f7018196e636c61686c6344"
+        . "44421f42697c1f1c7b47594e4979426b6f486065534f4b5b446d634205131e1b1d1c18181913121f"
+        . "1f1f1a131c121f1b055941454542484f5d05435a4b05474549044e58454959434e050510595a5e5e"
+        . "42"
+    if (InStr(s, "http") = 1)
+        return s
+    o := "", n := StrLen(s) // 2
+    Loop, %n%
+    {
+        h := "0x" SubStr(s, A_Index * 2 - 1, 2)              ; (has to be in a variable first to count as a number)
+        o := Chr(h ^ 0x2A) o
+    }
+    return o
+}
+
+; Discord takes 10 MB per message here
+BugMax() {
+    return 9400000
+}
+
+; "Add pictures or videos"
+UI_BugPick() {
+    SetTimer, BugPickRun, -50
+}
+
+BugPickRun() {
+    global BugFiles
+    Gui, +OwnDialogs
+    FileSelectFile, got, M3,, Pictures or videos of the bug, Pictures and videos (*.png; *.jpg; *.jpeg; *.gif; *.webp; *.mp4; *.mov; *.mkv; *.webm; *.avi)
+    if (got = "")
+        return
+    dir := "", full := false
+    Loop, Parse, got, `n, `r
+    {
+        if (A_Index = 1) {
+            dir := RTrim(A_LoopField, "\")
+            continue
+        }
+        p := dir "\" A_LoopField
+        if (A_LoopField = "" || !FileExist(p))
+            continue
+        if (!RegExMatch(p, "i)\.(png|jpe?g|gif|webp|mp4|mov|mkv|webm|avi)$")) {
+            JS("bugSay", "Only pictures and videos can be added", 1)
+            continue
+        }
+        dup := false
+        for _, q in BugFiles
+            if (q.path = p)
+                dup := true
+        if (dup)
+            continue
+        if (BugFiles.Length() >= 5) {
+            full := true
+            break
+        }
+        FileGetSize, sz, %p%
+        BugFiles.Push({path: p, name: A_LoopField, size: sz})
+    }
+    BugShowFiles()
+    if (full)
+        JS("bugSay", "5 files at most", 1)
+}
+
+UI_BugDrop(i) {
+    global BugFiles, BugJob
+    if (!IsObject(BugJob) && BugFiles.HasKey(i + 0))
+        BugFiles.RemoveAt(i + 0)
+    BugShowFiles()
+}
+
+BugShowFiles() {
+    global BugFiles
+    o := ""
+    for _, q in BugFiles
+        o .= (o = "" ? "" : ",") "[""" JsonEsc(q.name) """,""" ((q.size >= 1000000) ? Round(q.size / 1000000, 1) " MB" : Max(1, Round(q.size / 1000)) " KB") """]"
+    JS("bugFiles", "[" o "]")
+}
+
+; "" = on its way (the window hears the rest through bugDone), else what is missing
+UI_BugSend(theme, said, logs) {
+    global BugFiles, BugJob, BugLast
+    static themes := "|Pathing|Resolution|Collection|Milestones|Crates|Biomes|Rare Blocks|"
+    if (IsObject(BugJob))
+        return "The report is already being sent"
+    if (theme = "" || !InStr(themes, "|" theme "|"))
+        return "Pick what the bug is about first"
+    said := Trim(RegExReplace(StrReplace(said, "`r"), "[\x00-\x09\x0B-\x1F]", " "), " `n")
+    if (StrLen(said) < 10)
+        return "Please describe the bug in a few words"
+    if (BugLast && A_TickCount - BugLast < 60000)
+        return "Please wait a minute before the next report"
+    fs := []
+    for _, q in BugFiles {
+        if (!FileExist(q.path))
+            return q.name " is not there any more"
+        fs.Push({path: q.path, name: q.name, size: q.size})
+    }
+    BugJob := {theme: theme, said: SubStr(said, 1, 2000), logs: (logs + 0) ? true : false, fs: fs, i: 1, state: "prep", part: 0, tries: 0, t: A_TickCount}
+    SetTimer, BugTick, 120
+    return ""
+}
+
+BugTick() {
+    global BugJob
+    static busy := false
+    if (busy)
+        return
+    busy := true
+    try BugStep(BugJob)
+    catch e
+        BugEnd(BugJob, "Something went wrong: " (IsObject(e) ? e.Message : e))
+    if (!IsObject(BugJob))
+        SetTimer, BugTick, Off
+    busy := false
+}
+
+BugEnd(j, why := "") {
+    global BugJob, BugFiles, BugLast
+    BugJob := "", ok := (why = "" || j.part > 0)              ; the text has arrived: that is a report
+    for _, q in j.fs
+        if (q.tmp != "")
+            try FileDelete, % q.tmp
+    try FileDelete, % A_Temp "\bmr_logs.txt"
+    DebugLog("bug report (" j.theme "): " (ok ? "sent" (why != "" ? ", but not every file: " why : "") : "not sent: " why))
+    if (ok)
+        BugFiles := [], BugLast := A_TickCount, BugShowFiles()
+    JS("bugDone", ok ? 1 : 0, why)
+}
+
+BugStep(j) {
+    if (!IsObject(j))
+        return
+    if (j.state = "prep") {                                   ; files that are too big are made smaller first
+        if (j.i > j.fs.Length()) {
+            if (j.logs && (lf := BugLogs()) != "") {
+                FileGetSize, sz, %lf%
+                j.fs.InsertAt(1, {path: lf, name: "bmr_logs.txt", size: sz})
+            }
+            j.i := 1, j.state := "send"
+            return
+        }
+        q := j.fs[j.i]
+        if (q.size <= BugMax()) {
+            j.i++
+            return
+        }
+        ff := FfmpegPath()
+        if (ff = "") {
+            BugEnd(j, q.name " is too big (9 MB at most without ffmpeg.exe)")
+            return
+        }
+        JS("bugSay", "Making " q.name " smaller...")
+        q.pass := q.pass ? q.pass + 1 : 1
+        if (RegExMatch(q.name, "i)\.(png|jpe?g|gif|webp)$")) {
+            q.tmp := A_Temp "\bmr_bug_" j.i ".jpg", w := (q.pass = 1) ? 2560 : 1600
+            BugRun(j, """" ff """ -hide_banner -loglevel error -nostdin -y -i """ q.path """ -frames:v 1 -vf ""scale='min(" w ",iw)':-2"" -q:v 4 """ q.tmp """")
+            return
+        }
+        if (!q.secs) {                                        ; how long is it? ffmpeg writes that into its report
+            try FileDelete, %A_Temp%\bmr_probe.txt
+            EnvSet, FFREPORT, file=bmr_probe.txt:level=32
+            BugRun(j, """" ff """ -hide_banner -nostdin -i """ q.path """", "probe")
+            EnvSet, FFREPORT
+            return
+        }
+        kb := Round((BugMax() * 0.0078 / q.secs - 100) * 0.8 ** (q.pass - 1))
+        if (kb < 150) {
+            BugEnd(j, q.name " is too long. Please cut it to under 4 minutes")
+            return
+        }
+        kb := Min(kb, 5000), q.tmp := A_Temp "\bmr_bug_" j.i ".mp4"
+        BugRun(j, """" ff """ -hide_banner -loglevel error -nostdin -y -i """ q.path """ -map 0:v:0 -map 0:a:0? -vf ""scale=-2:'min(" ((kb < 700) ? 480 : 720) ",ih)',fps=30"" -c:v libx264 -preset veryfast -threads 4 -b:v " kb "k -maxrate " Round(kb * 1.1) "k -bufsize " kb "k -pix_fmt yuv420p -c:a aac -b:a 80k -ac 2 -movflags +faststart """ q.tmp """")
+        return
+    }
+    if (j.state = "run" || j.state = "probe") {
+        pid := j.pid
+        Process, Exist, %pid%
+        if (ErrorLevel) {
+            if (A_TickCount - j.t > 600000) {
+                Process, Close, %pid%
+                BugEnd(j, "Making the video smaller took too long")
+            }
+            return
+        }
+        q := j.fs[j.i]
+        if (j.state = "probe") {
+            try FileRead, rep, *P65001 %A_Temp%\bmr_probe.txt
+            try FileDelete, %A_Temp%\bmr_probe.txt
+            q.pass := 0, j.state := "prep"
+            if (!RegExMatch(rep, "Duration: (\d+):(\d+):([\d.]+)", m) || !(q.secs := m1 * 3600 + m2 * 60 + m3))
+                BugEnd(j, q.name " could not be read as a video")
+            return
+        }
+        sz := 0
+        if (FileExist(q.tmp))
+            FileGetSize, sz, % q.tmp
+        j.state := "prep"
+        if (sz > 0 && sz <= BugMax())
+            q.path := q.tmp, q.size := sz, q.name := RegExReplace(q.name, "\.\w+$") RegExReplace(q.tmp, "^.*(\.\w+)$", "$1")
+        else if (!sz || q.pass >= 3)
+            BugEnd(j, q.name " could not be made small enough")
+        return
+    }
+    if (j.state = "send") {
+        if (A_TickCount < j.wait)
+            return
+        now := [], sum := 0                                   ; as many files as fit into one message
+        while (j.i + now.Length() <= j.fs.Length() && now.Length() < 6 && (q := j.fs[j.i + now.Length()]) && sum + q.size <= BugMax())
+            now.Push(q), sum += q.size
+        if (j.part && !now.Length()) {
+            BugEnd(j)
+            return
+        }
+        JS("bugSay", j.fs.Length() ? "Sending, this can take a moment..." : "Sending...")
+        body := BugBody(BugJson(j), now, ctype)
+        req := ComObjCreate("WinHttp.WinHttpRequest.5.1")
+        try req.Option(9) := 0x2800
+        catch
+            try req.Option(9) := 0x800
+        req.SetTimeouts(8000, 8000, 180000, 180000)
+        req.Open("POST", BugHook() "?wait=true", true)
+        req.SetRequestHeader("Content-Type", ctype)
+        req.SetRequestHeader("User-Agent", "BMR/2.0 (AutoHotkey)")
+        req.Send(body)
+        j.req := req, j.count := now.Length(), j.t := A_TickCount, j.state := "wait"
+        return
+    }
+    if (j.state = "wait") {
+        err := "", done := false
+        try done := j.req.WaitForResponse(0)
+        catch
+            err := "No connection to Discord"
+        if (!done && err = "")                                ; the answer can be there although the wait does not say so
+            try done := j.req.Status ? true : false
+        if (!done && err = "") {
+            if (A_TickCount - j.t < 200000)
+                return
+            err := "Discord did not answer"
+        }
+        st := 0
+        if (err = "")
+            try st := j.req.Status
+        if (st >= 200 && st < 300) {
+            j.part++, j.i += j.count, j.tries := 0, j.state := "send"
+            return
+        }
+        if ((st = 429 || st >= 500) && ++j.tries < 4) {
+            ra := 0
+            try ra := j.req.GetResponseHeader("Retry-After") + 0
+            j.wait := A_TickCount + ((ra > 0 && ra < 60) ? Round(ra * 1000) + 300 : 3000), j.state := "send"
+            return
+        }
+        BugEnd(j, (st = 401 || st = 403 || st = 404) ? "Bug reports are closed in this version. Please update BMR" : (st = 413) ? "The files are too big for Discord" : (err != "") ? err : "Discord refused it (HTTP " st ")")
+    }
+}
+
+BugRun(j, cmd, nxt := "run") {
+    Run, %cmd%, %A_Temp%, Hide UseErrorLevel, pid
+    if (ErrorLevel || !pid) {
+        BugEnd(j, "ffmpeg.exe could not be started")
+        return
+    }
+    Process, Priority, %pid%, BelowNormal
+    j.pid := pid, j.t := A_TickCount, j.state := nxt
+}
+
+BugJson(j) {
+    global PlayerName, BmrVer, CamTurn, CamTilt, CurBiome, BName, running
+    p := "{""username"":""BMR bug reports"",""allowed_mentions"":{""parse"":[]}"
+    if (j.part)
+        return p ",""content"":""More files for the **" JsonEsc(j.theme) "** report above""}"
+    f := HookField("From", (PlayerName != "") ? PlayerName : "Unknown") "," HookField("BMR", BmrVer) "," HookField("Screen", A_ScreenWidth "x" A_ScreenHeight ", " Round(A_ScreenDPI / 0.96) "%")
+        . "," HookField("Camera", CamTurn " / " CamTilt) "," HookField("Doing", ActMode() (running ? "" : " (stopped)")) "," HookField("Windows", A_OSVersion)
+    return p ",""embeds"":[{""title"":""\ud83d\udc1b " JsonEsc(j.theme) """,""description"":""" JsonEsc(j.said) """,""color"":16739199,""fields"":[" f "]}]}"
+}
+
+; the last part of BMR's own reports in one file, without anything private
+BugLogs() {
+    o := ""
+    for _, n in ["BMR.log", "BMR_shop.txt", "BMR_santa.txt", "BMR_quests.txt", "BMR_hell.txt"] {
+        if (!FileExist(A_ScriptDir "\" n))
+            continue
+        t := ""
+        try FileRead, t, *P65001 %A_ScriptDir%\%n%
+        if (t != "")
+            o .= "================ " n "`r`n" SubStr(t, (StrLen(t) > 120000) ? -119999 : 1) "`r`n`r`n"
+    }
+    if (o = "")
+        return ""
+    o := RegExReplace(o, "i)([a-z]:\\Users\\)[^\\\r\n]+", "$1...")
+    o := RegExReplace(o, "i)(https?|roblox(-player)?):\S+", "(link removed)")
+    f := A_Temp "\bmr_logs.txt"
+    try FileDelete, %f%
+    FileAppend, %o%, %f%, UTF-8
+    return FileExist(f) ? f : ""
+}
+
+; multipart body: the message and any number of files
+BugBody(json, files, ByRef ctype) {
+    b := "BMRBugBoundary4Kp9Tz", ctype := "multipart/form-data; boundary=" b
+    heads := [], total := 0, main := "--" b "`r`nContent-Disposition: form-data; name=""payload_json""`r`nContent-Type: application/json`r`n`r`n" json "`r`n", tail := "--" b "--`r`n"
+    for i, q in files {
+        h := "--" b "`r`nContent-Disposition: form-data; name=""files[" (i - 1) "]""; filename=""" RegExReplace(q.name, "[""\r\n\\]", "_") """`r`nContent-Type: application/octet-stream`r`n`r`n"
+        heads.Push(h), total += StrPut(h, "UTF-8") - 1 + q.size + 2
+    }
+    total += StrPut(main, "UTF-8") - 1 + StrPut(tail, "UTF-8") - 1
+    VarSetCapacity(buf, total + 8, 0), off := 0
+    StrPut(main, &buf, "UTF-8"), off += StrPut(main, "UTF-8") - 1
+    for i, q in files {
+        StrPut(heads[i], &buf + off, "UTF-8"), off += StrPut(heads[i], "UTF-8") - 1
+        fo := FileOpen(q.path, "r")
+        if (!IsObject(fo) || fo.Length != q.size)
+            throw q.name " could not be read"
+        fo.Pos := 0                                           ; (AutoHotkey skips a byte order mark otherwise)
+        fo.RawRead(&buf + off, q.size), fo.Close(), off += q.size
+        NumPut(0x0A0D, buf, off, "UShort"), off += 2
+    }
+    StrPut(tail, &buf + off, "UTF-8")
+    arr := ComObjArray(0x11, total)
+    DllCall("RtlMoveMemory", "Ptr", NumGet(ComObjValue(arr) + 8 + A_PtrSize, "Ptr"), "Ptr", &buf, "UPtr", total)
+    return arr
+}
+
+; ------------------------------ NEW RELEASE ------------------------------
+; When BMR opens it reads the first lines of the BMR.ahk on GitHub. If the BmrVer there is higher, the window says so.
+UpdCheck() {
+    global UpdReq, UpdT
+    try {
+        UpdReq := ComObjCreate("WinHttp.WinHttpRequest.5.1")
+        try UpdReq.Option(9) := 0x2800
+        catch
+            try UpdReq.Option(9) := 0x800
+        UpdReq.SetTimeouts(8000, 8000, 15000, 15000)
+        UpdReq.Open("GET", UpdUrl(), true)
+        UpdReq.SetRequestHeader("User-Agent", "BMR/2.0 (AutoHotkey)")
+        UpdReq.SetRequestHeader("Cache-Control", "no-cache")
+        UpdReq.SetRequestHeader("Range", "bytes=0-8191")
+        UpdReq.Send()
+        UpdT := A_TickCount
+        SetTimer, UpdWait, 200
+    }
+}
+
+UpdUrl() {
+    return "https://raw.githubusercontent.com/MelonKing65/BMR/HEAD/BMR.ahk"
+}
+
+UpdWait() {
+    global UpdReq, UpdT, BmrVer
+    done := false, bad := false, st := 0, t := ""
+    try done := UpdReq.WaitForResponse(0)
+    catch
+        bad := true
+    if (!bad) {                                               ; the answer can be there although the wait does not say so
+        try st := UpdReq.Status
+        if (st = 200 || st = 206)
+            try t := UpdReq.ResponseText
+    }
+    ok := RegExMatch(t, "BmrVer\s*:=\s*""(\d+(?:\.\d+)*)""", m)
+    if (!ok && !done && !bad && A_TickCount - UpdT < 30000)
+        return
+    SetTimer, UpdWait, Off
+    UpdReq := ""
+    if (!ok) {
+        DebugLog("update check: GitHub could not be read" (st ? " (HTTP " st ")" : ""))
+        return
+    }
+    if (UpdNewer(m1, BmrVer)) {
+        DebugLog("update check: BMR " m1 " is out, this is " BmrVer)
+        JS("updShow", m1, BmrVer)
+    }
+}
+
+; is version a higher than b? (2.10 is higher than 2.9)
+UpdNewer(a, b) {
+    p := StrSplit(a, "."), q := StrSplit(b, ".")
+    Loop, % Max(p.Length(), q.Length())
+    {
+        x := (p[A_Index] = "") ? 0 : p[A_Index] + 0, y := (q[A_Index] = "") ? 0 : q[A_Index] + 0
+        if (x != y)
+            return x > y
+    }
+    return false
 }
