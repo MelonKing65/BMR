@@ -9,8 +9,8 @@ CoordMode, Pixel, Screen
 ; so two copies never answer the same hotkeys or send the same webhook message twice
 CloseOtherCopies()
 
-; BMR  -  Version 2.3.2
-global BmrVer := "2.3.2"             ; shown under every Discord message and in BMR.log
+; BMR  -  Version 2.3.3
+global BmrVer := "2.3.3"             ; shown under every Discord message and in BMR.log
 
 ; ------------------------------ NOTES ------------------------------
 ; Built for Windows Scaling 100% and Roblox Fullscreen (screen detection supports 1920x1080 and 2560x1440)
@@ -556,6 +556,7 @@ StartMacro:
     ShopNextAt := ShopNextRestock(), ShopTries := 0      ; the first trip is at the next restock, not at Start
     DebugLog("crate shop: " ShopStatus())
     CycleStart := A_TickCount, OcrFails := 0, OcrReads := 0, ScanErrors := 0
+    ApplyScreen()
     DebugLog("macro started, BMR " BmrVer ", " A_ScreenWidth "x" A_ScreenHeight ", camera " CamTurn " / " CamTilt "  (rare block switches: ping " (Opt["pings_master"] && Opt["ping_rareblock"] ? "on" : "off") ", message " (Opt["msgs_master"] && Opt["msg_rareblock"] ? "on" : "off") ", name '" PlayerName "', Detect Minimum " DetectMin ")")
     DllCall("SetThreadExecutionState", "UInt", 0x80000003)     ; keep the PC and the screen awake while running
     SetTimer, MsTickLabel, 10
@@ -1535,24 +1536,25 @@ KeysHeld() {
     return false
 }
 
-; picks the template set and scale for the chosen screen size
+; The size of everything on screen. This always follows the real screen: with a wrong setting (a BMR.ini copied from
+; a PC with another screen, for example) BMR walked fine, but looked for every menu and button in the wrong place.
 ApplyScreen() {
     global ScreenMode, CustomW, CustomH, R, ScreenLabel
-    mode := ScreenMode
-    if (mode = "custom" && CustomH < 400)
-        mode := "auto"
-    if (mode = "1080")
-        R := 0.75, ScreenLabel := "1920x1080"
-    else if (mode = "1440")
-        R := 1.0, ScreenLabel := "2560x1440"
-    else if (mode = "custom")
-        R := CustomH / 1440, ScreenLabel := CustomW "x" CustomH
-    else
-        R := A_ScreenHeight / 1440, ScreenLabel := A_ScreenWidth "x" A_ScreenHeight
+    static said := ""
+    w := A_ScreenWidth, h := A_ScreenHeight
+    real := (w = 1920 && h = 1080) ? "1080" : (w = 2560 && h = 1440) ? "1440" : "custom"
+    R := h / 1440, ScreenLabel := w "x" h
+    if (ScreenMode != "auto" && (ScreenMode != real || (real = "custom" && (CustomW != w || CustomH != h))) && said != ScreenLabel) {
+        said := ScreenLabel
+        DebugLog("the resolution setting was " (ScreenMode = "1080" ? "1920x1080" : ScreenMode = "1440" ? "2560x1440" : CustomW "x" CustomH) ", but this screen is " ScreenLabel " - using " ScreenLabel)
+    }
+    ScreenMode := real
+    if (real = "custom")
+        CustomW := w, CustomH := h
 }
 
 UI_SetScreen(mode, w, h) {
-    global ScreenMode, CustomW, CustomH, iniFile
+    global ScreenMode, CustomW, CustomH, iniFile, ScreenLabel
     w := Round(w + 0), h := Round(h + 0)
     if (mode = "custom" && (w < 640 || h < 400 || w > 7680 || h > 4320))
         return "Enter a width and height like 1600 x 900"
@@ -1564,6 +1566,8 @@ UI_SetScreen(mode, w, h) {
     IniWrite, %CustomH%, %iniFile%, Screen, h
     ApplyScreen()
     JS("setDetect", DetectText())
+    if (ScreenMode != ((mode = "1080" || mode = "custom") ? mode : "1440") || (mode = "custom" && (CustomW != w || CustomH != h)))
+        return "Your screen is " ScreenLabel ", so BMR uses that"
     return "ok"
 }
 
@@ -4252,13 +4256,14 @@ var SC = {mode: '1440', w: 0, h: 0, real: ''};
 function paintScreen() {
   cls($('sc1440'), 'on', SC.mode == '1440'); cls($('sc1080'), 'on', SC.mode == '1080'); cls($('sccustom'), 'on', SC.mode == 'custom');
   $('crow').style.display = SC.mode == 'custom' ? '' : 'none';
-  txt($('sctxt'), 'Your screen is ' + SC.real + '. Pick the size Roblox runs at in fullscreen.');
+  txt($('sctxt'), 'Your screen is ' + SC.real + '. BMR always uses that size, so run Roblox in fullscreen.');
 }
 function pickScreen(m) {
   SC.mode = m; paintScreen();
   if (m != 'custom') {
     var r = '';
     try { r = A().SetScreen(m, 0, 0); } catch (e) {}
+    if (r != 'ok') { SC.mode = SC.real == '1920x1080' ? '1080' : (SC.real == '2560x1440' ? '1440' : 'custom'); paintScreen(); }
     toast(r == 'ok' ? 'Screen size saved' : (r || 'Could not save'), r != 'ok');
   }
 }
@@ -4382,12 +4387,12 @@ function shopTest() {
   toast(r ? r : 'Shop test: switch to Roblox now', !!r);
 }
 function crateWatch() { saveHook(); try { A().CrateWatch(); } catch (e) {} }
-function rareWatch() { saveHook(); try { A().SetPlayer($('pname').value); A().RareWatch(); } catch (e) {} }
-function testCrate() { sending('Sending...'); saveHook(); try { A().TestCrate(); } catch (e) {} }
 )
     h .= part "`n"
 part =
 (LTrim Join`n %
+function rareWatch() { saveHook(); try { A().SetPlayer($('pname').value); A().RareWatch(); } catch (e) {} }
+function testCrate() { sending('Sending...'); saveHook(); try { A().TestCrate(); } catch (e) {} }
 function testWorker() { sending('Sending...'); saveHook(); try { A().TestWorker(); } catch (e) {} }
 function testRare() { sending('Reading the screen...'); saveHook(); try { A().SetPlayer($('pname').value); A().TestRare(); } catch (e) {} }
 function crateFound(rar) { SES.c += 1; ses(); toast(rar + ' crate in the shop'); }
@@ -4494,11 +4499,11 @@ var TOUR = [
  {t: 1, r: [0, 228, 410, 168], P: 1, h: 'Activity', b: '<p>A short list of what just happened, such as a new biome or a rare find. Problems show up in red.</p>'},
  {t: 1, r: [422, 228, 242, 168], P: 1, live: 1, h: 'What BMR should do', b: tl(['Collect blocks', 'Collects the blocks for you. Turn it off and BMR only watches for biomes and rare finds, even with another window over Roblox.']) + tl(['Crate shop trips', 'Goes to the crate shop at every restock. You pick the crates in the Crates tab.']) + tl(['Santa\'s presents', 'Fetches the free present whenever it is ready and shows the reward on Discord.']) + tl(['Stay connected', 'Only used while collecting is off. Stops Roblox from kicking you for doing nothing.'])},
  {t: 1, r: [20, 494, 832, 72], h: 'Start, Pause and Stop', b: '<p>Open Roblox first, then press Start. These keys also work while you are in the game:</p>' + '<p><span class="k">F1</span> &nbsp;Start<br><span class="k">F2</span> &nbsp;Pause or resume<br><span class="k">F3</span> &nbsp;Stop</p>' + '<p>Don\'t use your mouse or keyboard while BMR is collecting.</p>'},
- {t: 2, r: [0, 0, 326, 222], P: 1, live: 1, h: 'Pings', b: '<p>A ping is a Discord message that mentions you, so your phone or PC makes a sound.</p><p>The top switch turns all pings on or off. The ones below choose what pings you: rare blocks, biomes, crate shop restocks and rare crates.</p>', n: 'Everything here starts switched off. Turn on what you want to hear about.'},
 )
     h .= part "`n"
 part =
 (LTrim Join`n %
+ {t: 2, r: [0, 0, 326, 222], P: 1, live: 1, h: 'Pings', b: '<p>A ping is a Discord message that mentions you, so your phone or PC makes a sound.</p><p>The top switch turns all pings on or off. The ones below choose what pings you: rare blocks, biomes, crate shop restocks and rare crates.</p>', n: 'Everything here starts switched off. Turn on what you want to hear about.'},
  {t: 2, r: [338, 0, 326, 222], P: 1, live: 1, h: 'Messages', b: '<p>Messages are quiet: they show up in your Discord channel without mentioning you.</p><p>The top switch turns them all on or off. Below it you choose what gets a message: biomes and rare blocks.</p><p>Rare block messages start switched on for new users. BMR always sends a message when it starts, pauses and stops.</p>'},
  {t: 2, r: [0, 234, 664, 162], P: 1, live: 1, h: 'Biomes that ping you', w: 520, b: '<p>Click a biome to turn its ping on or off. This only works when Pings and "Notify when a biome spawns" are both on.</p><p><b>Reset biome tracking</b> makes BMR forget the current biome and look again. Use it if the wrong biome is shown.</p>'},
  {t: 3, r: [0, 0, 664, 236], P: 1, live: 1, h: 'Buying crates', w: 674, b: '<p>Turn on the switch and click every crate type you want. The shop restocks every 10 minutes (12:00, 12:10, 12:20...). BMR then walks there, checks all six crates, buys the ones you picked and claims finished workers.</p><p>It only spends gems, never Robux.</p>'},
@@ -4519,11 +4524,11 @@ part =
  {t: 6, r: [0, 144, 326, 252], P: 1, live: 1, h: 'Who to mention', b: '<p>Pings need your Discord ID, which is a long number:</p>' + tol(['In Discord, click the gear next to your name at the bottom left, open <b>Advanced</b> and turn on <b>Developer Mode</b>.', 'Right-click your own name in your server and click <b>Copy User ID</b>.', 'Paste it in the box.']) + '<p>Pick <b>Role</b> to mention a group with a role ID instead.</p><p>Then press <b>Send test message</b> and look in Discord.</p>'},
  {t: 6, r: [338, 144, 326, 108], P: 1, live: 1, h: 'Your display name', b: '<p>Type your name here so BMR knows which rare finds are yours.</p><p>Your display name is the big name on your Roblox profile. The one under it with the @ is your username. If they are different, type both with a comma in between.</p>', n: 'Make sure your Roblox DISPLAY name is in here, as that is what rare finds announce your blocks with. The line below says if anything is missing.'},
  {t: 6, r: [338, 256, 326, 140], P: 1, live: 1, h: 'Detect Minimum', b: '<p>Only get messages for finds that are at least this rare. Type <b>10m</b> to skip everything more common than 1 in 10,000,000.</p><p>Leave it empty to get every rare find.</p>'},
- {t: 7, r: [0, 0, 326, 128], P: 1, h: 'Test: screen reading', b: '<p>The Tests tab checks that BMR can see your game. Nothing here buys anything.</p>' + tl(['Normal', 'Reads the biome, weather, time, luck and your inventory number.']) + tl(['Tabbed out', 'The same, but with another window over Roblox.'])},
 )
     h .= part "`n"
 part =
 (LTrim Join`n %
+ {t: 7, r: [0, 0, 326, 128], P: 1, h: 'Test: screen reading', b: '<p>The Tests tab checks that BMR can see your game. Nothing here buys anything.</p>' + tl(['Normal', 'Reads the biome, weather, time, luck and your inventory number.']) + tl(['Tabbed out', 'The same, but with another window over Roblox.'])},
  {t: 7, r: [338, 0, 326, 128], P: 1, h: 'Test: rare blocks', b: '<p>Play a video of a rare find in fullscreen and press this button or <span class="k">F4</span>. BMR watches the screen for 60 seconds and tells you if it saw the find.</p>'},
  {t: 7, r: [0, 138, 326, 128], P: 1, h: 'Test: crates', b: '<p>Checks that BMR notices the message for a rare crate. Show one in the game or as a picture. It watches for 60 seconds.</p>'},
  {t: 7, r: [338, 138, 326, 128], P: 1, h: 'Test: crate shop and Santa', b: tl(['Walk to shop', 'Resets you, walks to the crate shop and opens it. Try this before you turn on crate trips.']) + tl(['Check shop', 'Open the crate shop yourself first. BMR then reads all six crates.']) + tl(['Santa', 'Resets you, walks to Santa\'s pile and opens the present if it is ready. It never pays Robux to skip the wait.'])},
@@ -4549,13 +4554,13 @@ function tourShow(i) {
   i = Math.max(0, Math.min(TOUR.length - 1, i)); TR.i = i; s = TOUR[i];
   tab(s.t);
   try { if (document.activeElement && document.activeElement.blur && document.activeElement != document.body) { document.activeElement.blur(); } } catch (e) {}
-  if (s.r) { r = s.r; x = r[0] + (s.P ? 196 : 0) - 5; y = r[1] + (s.P ? 86 : 0) - 5; w = r[2] + 10; h = r[3] + 10; } else { x = W / 2; y = H / 2; w = 0; h = 0; }
-  put4('td1', 0, 0, W, y); put4('td2', 0, y + h, W, H - y - h); put4('td3', 0, y, x, h); put4('td4', x + w, y, W - x - w, h);
-  put4('tring', x, y, w, h); $('tring').style.display = s.r ? '' : 'none';
 )
     h .= part "`n"
 part =
 (LTrim Join`n %
+  if (s.r) { r = s.r; x = r[0] + (s.P ? 196 : 0) - 5; y = r[1] + (s.P ? 86 : 0) - 5; w = r[2] + 10; h = r[3] + 10; } else { x = W / 2; y = H / 2; w = 0; h = 0; }
+  put4('td1', 0, 0, W, y); put4('td2', 0, y + h, W, H - y - h); put4('td3', 0, y, x, h); put4('td4', x + w, y, W - x - w, h);
+  put4('tring', x, y, w, h); $('tring').style.display = s.r ? '' : 'none';
   put4('tblock', x, y, w, h); $('tblock').style.display = (s.r && !s.live) ? '' : 'none';
   for (first = i; first > 0 && TOUR[first - 1].t == s.t; first--) {}
   for (n = first; n < TOUR.length && TOUR[n].t == s.t; n++) {}
@@ -5554,7 +5559,7 @@ NavWalk(logFile) {
         }
     }
     if (!IsObject(S)) {
-        try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_nosquare.png", 0.5)
+        try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_nosquare.png", (A_ScreenHeight > 1100) ? 0.5 : 1)
         return "could not find the white spawn square around the player"
     }
     NavLog(logFile, "square found: " Round(S.score / 10) "% of its outline" (S.inner ? " (bright ground)" : "") ", size " Round(S.side, 1) " px, slant " Round(S.ang * 57.3, 1) " deg, player at " Round(S.x, 2) ", " Round(S.y, 2))
@@ -5797,7 +5802,7 @@ NavTestLabel:
         Sleep, 900
     }
     ; a picture of where it ended up, for checking
-    try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_walk.png", 0.5)
+    try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_walk.png", (A_ScreenHeight > 1100) ? 0.5 : 1)
     NavLog(navLogF, (navRes = "ok") ? (navOpen ? "arrived, crate menu open" : "arrived, but the crate menu did not open") : "did not arrive: " navRes)
     JS("toast", (navRes = "ok") ? (navOpen ? "Walk test: the crate shop is open" : "Walk test: arrived, but E VIEW did not show up or did not open the shop") : "Walk test: " navRes, (navRes = "ok") ? 0 : 1)
     NavBusy := false
@@ -6331,7 +6336,7 @@ ShopOpen(logF) {
         finally
             KeySend("{" k " up}")
     }
-    try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_noview.png", 0.5)
+    try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_noview.png", (A_ScreenHeight > 1100) ? 0.5 : 1)
     return false
 }
 
@@ -6485,13 +6490,13 @@ ShopScan(logF, list, W) {
                 if (q.open && q.name = s.name && q.page = s.page)
                     s := q
                 if (InStr(s.why, "no green"))
-                    try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_shop.png", 0.5)
+                    try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_shop.png", (A_ScreenHeight > 1100) ? 0.5 : 1)
             }
             if (s.name != "" && ShopBuy[s.name] && InStr(s.why, "not enough"))
                 W.poor .= (W.poor = "" ? "" : ", ") s.name
             NavLog(logF, ShopSay(s) (s.state = "buy" && !ShopBuy[s.name] ? " - not picked" : ""))
             if (s.state = "buy" && s.name = "")
-                try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_shop.png", 0.5)
+                try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_shop.png", (A_ScreenHeight > 1100) ? 0.5 : 1)
             list.Push({page: s.page, name: s.name, state: s.state})
             if (s.page)
                 seen[s.page] := 1, n++
@@ -6835,7 +6840,7 @@ ShopTestLabel:
         shopRes := ShopVisit(true, shopLogF, shopSum)
     } catch shopErr
         shopRes := IsObject(shopErr) ? "error: " shopErr.Message " (line " shopErr.Line ")" : shopErr
-    try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_shop.png", 0.5)
+    try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_shop.png", (A_ScreenHeight > 1100) ? 0.5 : 1)
     NavLog(shopLogF, "result: " shopRes)
     ReleaseKeys()
     JS("toast", "Shop test: " (shopRes = "ok" ? shopSum : shopRes), (shopRes = "ok") ? 0 : 1)
@@ -8507,7 +8512,7 @@ PresWalk(logF) {
             Sleep, 300
     }
     if (!IsObject(S)) {
-        try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_nosquare.png", 0.5)
+        try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_nosquare.png", (A_ScreenHeight > 1100) ? 0.5 : 1)
         return "could not find the white spawn square around the player"
     }
     bio := CurBiome
@@ -8517,7 +8522,7 @@ PresWalk(logF) {
     }
     NavLog(logF, "square found: " Round(S.score / 10) "%, size " Round(S.side, 1) " px, slant " Round(S.ang * 57.3, 1) " deg, player at " Round(S.x, 2) ", " Round(S.y, 2) ", biome " (bio = "" ? "unknown" : bio))
     L := PresCandidates(S, bio, logF)
-    try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_santa.png", 0.5)
+    try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_santa.png", (A_ScreenHeight > 1100) ? 0.5 : 1)
     if (!L.Length())
         return "could not see Santa's pile on the map"
     bumps := [], cand := 0, goal := "", aim := "", around := [], F := 0, keys := "", taps := 0, tapT := 0, lookT := 0, seeT := 0, menuT := 0, other := "", firm := false
@@ -8696,7 +8701,7 @@ PresWalk(logF) {
             IniWrite, %v%, %iniFile%, PresentSpots, %bio%
         }
     } else
-        try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_santa2.png", 0.5)
+        try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_santa2.png", (A_ScreenHeight > 1100) ? 0.5 : 1)
     return res
 }
 
@@ -8860,7 +8865,7 @@ PresVisit(logF) {
     } else {
         NavLog(logF, (b = "robux") ? "the button costs Robux (Skip) - not clicked" : ("no Open! button (" (b = "" ? "nothing green" : b) ")"))
         res := (b = "robux") ? "not ready" : "the Open! button did not show up"
-        try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_santa2.png", 0.5)
+        try CapturePng(0, 0, A_ScreenWidth, A_ScreenHeight, A_ScriptDir "\debug_santa2.png", (A_ScreenHeight > 1100) ? 0.5 : 1)
     }
     PresClose(logF)
     return res
