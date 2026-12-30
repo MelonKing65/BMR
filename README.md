@@ -1,3 +1,13 @@
+# BMR is now Iris!
+
+BMR and BlockHem are now one macro. **[Download Iris here](https://github.com/MelonKing65/Iris/releases/latest)**
+
+To keep your settings, stats and rare blocks, copy `BMR.ini` and `BMR_finds.txt` into the folder with `IrisMacro.ahk` before you open it.
+
+**Still want to use BMR?** It won't get any more updates, but you can download the last version, 2.4, [here](https://github.com/MelonKing65/BMR/releases/tag/1.4.2). All older ones are on the [releases page](https://github.com/MelonKing65/BMR/releases). The guide below is for BMR.
+
+---
+
 <p align="center">
   <img src="bmr_icon.png" width="128" alt="BMR logo">
 </p>
